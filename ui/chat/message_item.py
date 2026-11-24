@@ -49,9 +49,7 @@ def _theme_colors(dark: bool) -> ColorTokens:
     return get_colors("dark" if dark else "light")
 
 
-# [9.5.1] Единый стиль action-кнопок в пузыре и карточках.
-# Убраны 6 разных inline-стилей (Copy, «Показать полностью», «Открыть»,
-# «Откатить», «Показать diff», «Вернуть к чату»).
+# Единый стиль action-кнопок в пузыре и карточках.
 _ACTION_BTN_CSS_TEMPLATE = """
 QPushButton {{
     background: transparent;
@@ -1707,10 +1705,6 @@ class ChatMessageItem(QWidget):
         """Публичный доступ: ChatPanel пишет в него reasoning/статусы/tools."""
         return self._ensure_reasoning_panel()
 
-    # ---------------------------------------------------------------
-    # Стриминг: новые части
-    # ---------------------------------------------------------------
-
     def append_text(self, token: str) -> None:
         self.content += token
         self._ensure_text_widget().append_text(token)
@@ -1807,7 +1801,6 @@ class ChatDiagramItem(QWidget):
         self._ascii = ascii_diagram or ""
         self._mermaid = mermaid_diagram or ""
         self._mermaid_enabled = False
-        self._reasoning_panel: ReasoningPanel | None = None
 
         container = QFrame(self)
         container.setObjectName("_diagram_item")

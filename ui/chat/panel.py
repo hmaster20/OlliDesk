@@ -4,7 +4,6 @@ import asyncio
 import contextlib
 import json
 import os
-import re
 
 from core.services.memory_service import (
     MemoryService,
@@ -17,15 +16,7 @@ from typing import TYPE_CHECKING, Any, Literal
 
 from loguru import logger
 from PySide6.QtCore import QEvent, QObject, Qt, QThread, QTimer, Signal, Slot
-from PySide6.QtGui import (
-    QColor,
-    QDragEnterEvent,
-    QDropEvent,
-    QFont,
-    QKeyEvent,
-    QTextCharFormat,
-    QTextCursor,
-)
+from PySide6.QtGui import QDragEnterEvent, QDropEvent, QKeyEvent, QTextCursor
 from PySide6.QtWidgets import (
     QComboBox,
     QDialog,
@@ -87,7 +78,6 @@ from ui.chat.message_item import (
     ChatSourcesItem,
 )
 from ui.chat.ollama_models import OllamaModelsMixin
-from ui.chat.reasoning_panel import ReasoningPanel
 from ui.chat.research import ResearchMixin
 from ui.chat.research_passport import ChatResearchPassport
 from ui.chat.threads import (
@@ -239,8 +229,6 @@ class ChatPanel(QWidget, BackendsMixin, ResearchMixin, OllamaModelsMixin):
 
         self._session_id: str | None = None
         self._messages: list[ChatMessage] = []
-        self._current_assistant_content = ""
-        self._current_thinking_content = ""
         self._current_assistant_parts: list[MessagePart] = []
         self._current_assistant_text: str = ""
         self._current_assistant_reasoning: str = ""
@@ -433,12 +421,6 @@ class ChatPanel(QWidget, BackendsMixin, ResearchMixin, OllamaModelsMixin):
             # [9.10] Свернуть старые, если порог превышен.
             self._maybe_collapse_old_messages()
         return self._last_assistant_widget
-
-    def _reasoning_panel(self) -> ReasoningPanel | None:
-        """Панель рассуждений текущего пузыря ассистента."""
-        if self._last_assistant_widget is None:
-            return None
-        return self._last_assistant_widget.reasoning_panel()
 
     def _show_activity(self, text: str) -> None:
         if not text:
@@ -890,15 +872,13 @@ class ChatPanel(QWidget, BackendsMixin, ResearchMixin, OllamaModelsMixin):
         self._current_assistant_reasoning += token
         if not self._show_reasoning:
             return
-        self._current_thinking_content += token
-        # [UI-2024] reasoning идёт в ReasoningPanel пузыря.
         widget = self._ensure_assistant_widget()
         widget.reasoning_panel().append_thought_token(token)
         self.scroll_area.scroll_to_bottom_if_sticky()
 
     @Slot(str)
     def _on_chunk(self, content: str):
-        """[9.5] Стриминг TextPart-токенов (SLM теперь эмитит по одному).
+        """Стриминг TextPart-токенов (SLM теперь эмитит по одному).
 
         AutoScrollArea сам решает, скроллить или нет: если пользователь
         проскроллил вверх — не дёргаем, показываем «▼ Вниз».
@@ -907,14 +887,9 @@ class ChatPanel(QWidget, BackendsMixin, ResearchMixin, OllamaModelsMixin):
             return
         if self._activity_state != "streaming":
             self._set_activity_state("streaming")
-        self._current_assistant_content += content
-        # 0.1.3b: копим текст отдельно — _build_assistant_message
-        # соберёт из него TextPart один раз при завершении.
         self._current_assistant_text += content
         widget = self._ensure_assistant_widget()
         widget.append_text(content)
-        # QTimer.singleShot(0, ...) НЕ нужен: AutoScrollArea.scroll_to_bottom_if_sticky
-        # уже использует QTimer(0) внутри, чтобы не дёргать layout в середине append.
         self.scroll_area.scroll_to_bottom_if_sticky()
 
     def _setup_ui(self):
@@ -1185,45 +1160,6 @@ class ChatPanel(QWidget, BackendsMixin, ResearchMixin, OllamaModelsMixin):
 
         layout.addLayout(input_layout)
 
-    def _highlight_web_command(self):
-        try:
-            if not self.input_edit or not self.input_edit.document():
-                return
-            text = self.input_edit.toPlainText()
-            if not text:
-                return
-            self.input_edit.blockSignals(True)
-            try:
-                cursor = self.input_edit.textCursor()
-                if cursor.isNull():
-                    return
-                cursor.select(QTextCursor.SelectionType.Document)
-                cursor.setCharFormat(QTextCharFormat())
-                cursor.clearSelection()
-
-                # [9.6.2] Паттерн из реестра команд — единый источник.
-                tags_alt = "|".join(re.escape(t) for t in sorted(COMMAND_TAGS))
-                pattern = rf"^({tags_alt})(?=\s|$)"
-                for m in re.finditer(pattern, text, re.MULTILINE):
-                    start, end = m.start(), m.end()
-                    cursor.setPosition(start)
-                    cursor.setPosition(end, QTextCursor.MoveMode.KeepAnchor)
-                    fmt = QTextCharFormat()
-                    fmt.setForeground(QColor("#42a5f5"))
-                    fmt.setFontWeight(QFont.Weight.Bold)
-                    fmt.setBackground(QColor("#e3f2fd"))
-                    fmt.setUnderlineStyle(QTextCharFormat.UnderlineStyle.SingleUnderline)
-                    fmt.setUnderlineColor(QColor("#42a5f5"))
-                    cursor.mergeCharFormat(fmt)
-            finally:
-                self.input_edit.blockSignals(False)
-        except Exception as e:
-            logger.warning(f"Ошибка в _highlight_web_command: {e}")
-
-    # ------------------------------------------------------------------
-    # [9.6.2] Автодополнение `@`-команд
-    # ------------------------------------------------------------------
-
     @Slot()
     def _on_input_text_changed(self) -> None:
         """Обновляет popup и placeholder при вводе в поле.
@@ -1436,8 +1372,6 @@ class ChatPanel(QWidget, BackendsMixin, ResearchMixin, OllamaModelsMixin):
             if widget is not None:
                 widget.deleteLater()
         self._messages.clear()
-        self._current_assistant_content = ""
-        self._current_thinking_content = ""
         self._current_assistant_parts = []
         self._current_assistant_text = ""
         self._current_assistant_reasoning = ""
@@ -1546,8 +1480,6 @@ class ChatPanel(QWidget, BackendsMixin, ResearchMixin, OllamaModelsMixin):
             "Визуальный лог рассуждений сохранён выше для ознакомления, "
             "но НЕ будет учтён в следующем запросе.",
         )
-        self._current_assistant_content = ""
-        self._current_thinking_content = ""
         self._current_assistant_parts = []
         self._current_assistant_text = ""
         self._current_assistant_reasoning = ""
@@ -1838,8 +1770,6 @@ class ChatPanel(QWidget, BackendsMixin, ResearchMixin, OllamaModelsMixin):
     ) -> None:
         """Создаёт AgentChatThread (один реестр на запрос), подключает сигналы, стартует."""
         registry = self._build_registry(mode)
-        self._current_assistant_content = ""
-        self._current_thinking_content = ""
         self._agent_thread = AgentChatThread(
             client=client,
             registry=registry,
@@ -2697,8 +2627,11 @@ class ChatPanel(QWidget, BackendsMixin, ResearchMixin, OllamaModelsMixin):
             f"Развёрнуто {len(widgets)} сообщений, осталось свёрнутых: {placeholder.collapsed_count}"
         )
 
-    def _expand_all_collapsed(self) -> None:
-        """Разворачивает все placeholder'ы (для «Показать всё»)."""
+    def expand_all_collapsed(self) -> None:
+        """Разворачивает все свёрнутые сообщения длинного чата.
+
+        Публичный API для палитры команд («Развернуть все свёрнутые сообщения»).
+        """
         for placeholder in list(self._collapsed_placeholders):
             while placeholder.collapsed_count > 0:
                 self._restore_placeholder_batch(placeholder)
@@ -2803,17 +2736,7 @@ class ChatPanel(QWidget, BackendsMixin, ResearchMixin, OllamaModelsMixin):
                 assistant_message = self._build_assistant_message(fallback_text=final_text)
                 self._messages.append(assistant_message)
                 self.session_store.save_message(self._session_id, assistant_message)
-
-            if (
-                self._last_research_summary is not None
-                and self._last_assistant_widget is not None
-                and self._should_show_passport(self._last_research_summary)
-            ):
-                self._show_research_passport(self._last_research_summary)
-
             self._reset_send_button()
-            self._current_assistant_content = ""
-            self._current_thinking_content = ""
             self._current_assistant_parts = []
             self._current_assistant_text = ""
             self._current_assistant_reasoning = ""
@@ -2837,8 +2760,6 @@ class ChatPanel(QWidget, BackendsMixin, ResearchMixin, OllamaModelsMixin):
             self._show_research_passport(self._last_research_summary)
 
         self._reset_send_button()
-        self._current_assistant_content = ""
-        self._current_thinking_content = ""
         self._current_assistant_parts = []
         self._current_assistant_text = ""
         self._last_assistant_widget = None
@@ -3121,8 +3042,6 @@ class ChatPanel(QWidget, BackendsMixin, ResearchMixin, OllamaModelsMixin):
     @Slot()
     def _on_web_finish(self):
         self._reset_send_button()
-        self._current_assistant_content = ""
-        self._current_thinking_content = ""
         self._last_assistant_widget = None
         self._show_activity("✅ Готово")
         self.status_label.setText("🌐 Поиск завершён")

@@ -45,12 +45,9 @@ class ResearchMixin:
     project_root: str
     status_label: Any  # QLabel
 
-    # --- NEW: поля, использованные в _reset_research_state / _on_orchestrator_result ---
     _current_assistant_parts: list[MessagePart]
     _current_assistant_text: str
     _current_assistant_reasoning: str
-    _current_assistant_content: str
-    _current_thinking_content: str
     _last_assistant_widget: ChatMessageItem | None
     _session_id: str | None
     _messages: list[ChatMessage]
@@ -64,25 +61,15 @@ class ResearchMixin:
     _add_message: Callable[..., Any]
     pipeline_status_changed: Any  # Signal(str)
 
-    # ------------------------------------------------------------------
-    # Сброс research-состояния (вызывается перед каждым запросом).
-    # ------------------------------------------------------------------
-
     def _reset_research_state(self) -> None:
         """Сбрасывает state текущего research-прогона перед новым запросом."""
         self._research_mode_active = False
         self._research_cancelled = False
         self._pending_final_answer = ""
         self._last_research_summary = None
-        # 0.1.3b: буферы частей должны быть пусты к началу нового прогона —
-        # иначе parts предыдущего ответа «прилипнут» к следующему.
         self._current_assistant_parts = []
         self._current_assistant_text = ""
         self._current_assistant_reasoning = ""
-
-    # ------------------------------------------------------------------
-    # Слоты research-режима (подключаются в _connect_agent_thread_signals).
-    # ------------------------------------------------------------------
 
     @Slot(bool)
     def _on_research_mode_detected(self, is_research: bool) -> None:
@@ -151,7 +138,7 @@ class ResearchMixin:
         return bool(len(files) >= 2 or hypotheses or final_answer)
 
     def _show_research_passport(self, summary: dict) -> None:
-        """[UI-2024] Встраивает паспорт в конец пузыря ассистента."""
+        """Встраивает паспорт в конец пузыря ассистента."""
         from ui.chat.research_passport import ChatResearchPassport
 
         if self._last_assistant_widget is None:
@@ -163,10 +150,6 @@ class ResearchMixin:
             return
         self._last_assistant_widget._parts_layout.addWidget(widget)
         QTimer.singleShot(0, self._scroll_to_bottom)
-
-    # ------------------------------------------------------------------
-    # Индикатор пайплайна
-    # ------------------------------------------------------------------
 
     def _pipeline_status_label(self) -> str:
         """Короткое описание состояния двухмодельного пайплайна."""
@@ -196,11 +179,7 @@ class ResearchMixin:
         return "⏸ 2-model: ожидание запуска"
 
     def _update_pipeline_status(self) -> None:
-        """Обновляет индикатор пайплайна.
-
-        Пишет в `_pipeline_selectors` и в `pipeline_status_label`.
-        Эмитит `pipeline_status_changed` для приборной панели.
-        """
+        """Обновляет индикатор пайплайна."""
         text = self._pipeline_status_label()
 
         # Старый pipeline_status_label (может отсутствовать).
@@ -208,7 +187,6 @@ class ResearchMixin:
         if old_label is not None:
             old_label.setText(text)
 
-        # Новый виджет-селектор.
         if self._pipeline_selectors is not None:
             if self._model_pool is not None and self._orchestrator is not None:
                 icon, color = "⚡", "#98c379"
@@ -227,11 +205,9 @@ class ResearchMixin:
                 tooltip = "Ожидание запуска"
             self._pipeline_selectors.set_state(icon, text, tooltip, color)
 
-        # Приборная панель.
         if self._dashboard is not None:
             self._sync_dashboard()
 
-        # Сигнал наружу (MainWindow).
         self.pipeline_status_changed.emit(text)
 
     def _pipeline_tooltip(self) -> str:
@@ -250,9 +226,6 @@ class ResearchMixin:
         except Exception:
             return ""
 
-    # ------------------------------------------------------------------
-    # Orchestrator lifecycle
-    # ------------------------------------------------------------------
 
     def _ensure_orchestrator(self) -> None:
         """Ленивая загрузка двух моделей + Orchestrator (в фоне).
@@ -349,7 +322,6 @@ class ResearchMixin:
             )
             return
 
-        # --- Пул пригоден: создаём Orchestrator --------------------------
         try:
             intel_cache_dir: Path | None = None
             if self.project_root:
@@ -373,7 +345,6 @@ class ResearchMixin:
             self.status_label.setText("✅ Пайплайн готов (planner + analyst)")
             self._update_pipeline_status()
 
-            # Синхронизируем селекторы с реально загруженным пулом.
             if self._pipeline_selectors is not None:
                 self._pipeline_selectors.update_from_pool(pool)
         except Exception as e:
@@ -388,8 +359,6 @@ class ResearchMixin:
         logger.warning(f"ModelPool/Orchestrator недоступен: {error_msg}")
         self._pool_load_failed = True
         self._orchestrator = None
-        # Пул мог быть уже присвоен (упал Orchestrator.init) — закрываем,
-        # иначе веса останутся в RAM/VRAM.
         if self._model_pool is not None:
             pool = self._model_pool
             self._model_pool = None
@@ -478,8 +447,6 @@ class ResearchMixin:
             logger.exception("_on_orchestrator_result failed")
         finally:
             self._reset_send_button()
-            self._current_assistant_content = ""
-            self._current_thinking_content = ""
             self._last_assistant_widget = None
             self._pending_final_answer = ""
             self._last_research_summary = None

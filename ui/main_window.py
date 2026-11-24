@@ -778,6 +778,13 @@ class MainWindow(QMainWindow):
                     group="Чат",
                     callback=self._stop_generation_from_palette,
                 ),
+                PaletteCommand(
+                    id="chat.expand_all",
+                    label="Развернуть все свёрнутые сообщения",
+                    hint="Показать полную историю длинного чата",
+                    group="Чат",
+                    callback=self._expand_all_messages_from_palette,
+                ),
             ]
         )
 
@@ -859,6 +866,15 @@ class MainWindow(QMainWindow):
             self.chat_panel.set_session_id("")
         except Exception:
             logger.exception("Не удалось очистить чат из палитры")
+
+    def _expand_all_messages_from_palette(self) -> None:
+        """Хелпер для палитры: разворачивает все placeholder'ы длинного чата."""
+        if not self.chat_panel:
+            return
+        try:
+            self.chat_panel.expand_all_collapsed()
+        except Exception:
+            logger.exception("Не удалось развернуть свёрнутые сообщения")
 
     def _stop_generation_from_palette(self) -> None:
         """Хелпер для палитры: останавливает генерацию (no-op если idle)."""
