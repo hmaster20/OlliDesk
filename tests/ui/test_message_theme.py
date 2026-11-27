@@ -1,4 +1,4 @@
-"""9.5.1: тема в ChatMessageItem / ToolCallCard / ReasoningWidget."""
+"""тема в ChatMessageItem / ToolCallCard."""
 
 from __future__ import annotations
 
@@ -7,7 +7,6 @@ from PySide6.QtWidgets import QApplication
 
 from ui.chat.message_item import (
     ChatMessageItem,
-    ReasoningWidget,
     TextWidget,
     ToolCallCard,
     _action_btn_css,
@@ -96,15 +95,6 @@ class TestToolCallCardTheme:
         # На светлой pending/ok/error — другие цвета.
         assert "rgba(80,160,80,0.08)" in style  # ok / light
         card.deleteLater()
-
-
-class TestReasoningWidgetTheme:
-    def test_apply_theme(self, qapp) -> None:
-        w = ReasoningWidget("think", dark=True)
-        w.apply_theme(False)
-        assert w._dark is False
-        w.deleteLater()
-
 
 class TestTextWidgetTheme:
     def test_set_dark_reapplies_style(self, qapp) -> None:

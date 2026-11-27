@@ -358,21 +358,18 @@ class ChatPanel(QWidget, BackendsMixin, ResearchMixin, OllamaModelsMixin):
         return widget
 
     def _render_assistant_parts(self, msg: ChatMessage) -> ChatMessageItem:
-        """Восстанавливает композитный пузырь из ChatMessage.parts (0.1.3c).
+        """Восстанавливает композитный пузырь из ChatMessage.parts.
 
         Порядок частей — как их складывал `_on_chunk`/`_on_thinking`/
         `_on_tool_started`/`_on_tool_executed`: reasoning → text → tool_call
-        → tool_result → tool_call → tool_result → …
-
-        `ToolResultPart` привязывается к последней «pending»-карточке с тем
-        же `name`. Порядок частей гарантирует, что к моменту прихода
-        результата карточка уже создана (start всегда идёт до executed).
+        → tool_result → …  `ToolResultPart` привязывается к последней
+        «pending»-карточке с тем же `name`.
 
         Args:
             msg: Сообщение ассистента с непустым `parts`.
 
         Returns:
-            Собранный `ChatMessageItem`. Пустые части (`text=""`) пропускаются.
+            Собранный `ChatMessageItem`. Пустые части пропускаются.
         """
         widget = ChatMessageItem(
             msg.role,
@@ -380,6 +377,8 @@ class ChatPanel(QWidget, BackendsMixin, ResearchMixin, OllamaModelsMixin):
             mode_name=self._current_mode_name(),
             dark=self._is_dark,
         )
+        # Очередь pending-карточек по имени: модель может вызвать
+        # один и тот же инструмент дважды подряд.
         pending_cards: dict[str, list[ToolCallCard]] = {}
         for part in msg.parts:
             if isinstance(part, ReasoningPart) and part.text:
@@ -397,13 +396,10 @@ class ChatPanel(QWidget, BackendsMixin, ResearchMixin, OllamaModelsMixin):
                 if queue:
                     card = queue.pop(0)
                     card.set_result(part.content, part.is_error)
-        widget.finalize()
         return widget
 
     def _ensure_assistant_widget(self) -> ChatMessageItem:
-        """Гарантирует наличие текущего пузыря ассистента.
-
-        Композитный пузырь 4.8.B: reasoning, text и tool_call-карточки
+        """Гарантирует наличие текущего пузыря : reasoning, text и tool_call-карточки
         добавляются в ОДИН виджет по мере стриминга. Если текущего пузыря
         нет (например, модель сразу вызвала tool без reasoning/текста) —
         создаём его.
@@ -418,7 +414,6 @@ class ChatPanel(QWidget, BackendsMixin, ResearchMixin, OllamaModelsMixin):
             self._last_assistant_widget = widget
             self.scroll_layout.insertWidget(self.scroll_layout.count() - 1, widget)
             self._update_bubble_width(widget)
-            # [9.10] Свернуть старые, если порог превышен.
             self._maybe_collapse_old_messages()
         return self._last_assistant_widget
 
@@ -2713,8 +2708,8 @@ class ChatPanel(QWidget, BackendsMixin, ResearchMixin, OllamaModelsMixin):
 
     @Slot(str)
     def _on_agent_finish(self, result: str):
-        if self._last_assistant_widget is not None:
-            self._last_assistant_widget.finalize()
+        """Финал прогона: паспорт (research) или обычный ответ + сброс буферов."""
+        # --- Research-режим: паспорт с выводами ---
         if self._research_mode_active and not self._research_cancelled:
             summary = self._last_research_summary
             final_text = self._pending_final_answer
@@ -2746,12 +2741,14 @@ class ChatPanel(QWidget, BackendsMixin, ResearchMixin, OllamaModelsMixin):
             self._research_mode_active = False
             return
 
+        # --- Обычный режим ---
         if result and result != "Отменено":
             assistant_message = self._build_assistant_message(fallback_text=result)
             self._messages.append(assistant_message)
             if self._session_id:
                 self.session_store.save_message(self._session_id, assistant_message)
             self._show_activity("✅ Готово")
+        # Паспорт в Agent/Plan — если есть evidence.
         if (
             self._last_research_summary is not None
             and self._last_assistant_widget is not None
@@ -2762,6 +2759,7 @@ class ChatPanel(QWidget, BackendsMixin, ResearchMixin, OllamaModelsMixin):
         self._reset_send_button()
         self._current_assistant_parts = []
         self._current_assistant_text = ""
+        self._current_assistant_reasoning = ""
         self._last_assistant_widget = None
         self._pending_final_answer = ""
         self._last_research_summary = None

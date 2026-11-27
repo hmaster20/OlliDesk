@@ -18,14 +18,13 @@
 
 from __future__ import annotations
 
-import contextlib
 import html as html_mod
 import json
 import re
 from pathlib import Path
 
 from loguru import logger
-from PySide6.QtCore import QPropertyAnimation, Qt, QTimer, Signal
+from PySide6.QtCore import Qt, Signal
 from PySide6.QtGui import QTextDocument
 from PySide6.QtWidgets import (
     QApplication,
@@ -33,7 +32,6 @@ from PySide6.QtWidgets import (
     QHBoxLayout,
     QLabel,
     QPushButton,
-    QScrollArea,
     QSizePolicy,
     QTextBrowser,
     QVBoxLayout,
@@ -538,320 +536,6 @@ class ChatSourcesItem(QWidget):
 def format_source_label(file_path: str, start: int, end: int) -> str:
     """Подпись источника RAG вида ``file:строка`` или ``file:start-end``."""
     return f"{file_path}:{start}-{end}" if end != start else f"{file_path}:{start}"
-
-
-# ============================================================================
-# 4.8.B: части сообщения
-# ============================================================================
-
-
-class ReasoningWidget(QWidget):
-    """Сворачиваемый блок размышлений модели (ReasoningPart) — 0.1.3a.
-
-    Авто-высота: тело растёт по контенту до потолка (~40 % высоты чата),
-    дальше — внутренний скролл. При разворачивании/сворачивании —
-    ``QPropertyAnimation`` на ``maximumHeight`` (150 мс). При ``append_text``
-    — внутренний авто-скролл к последнему токену, чтобы новые токены
-    были видны без ручного скролла.
-
-    Контракт не меняется: ``set_text`` / ``append_text`` / ``collapse``.
-    """
-
-    # Fallback-потолок, если QScrollArea не нашлась и окно ещё не показано.
-    _FALLBACK_MAX_HEIGHT = 480
-    # Доля высоты viewport чата, под которую пускаем reasoning.
-    _MAX_HEIGHT_RATIO = 0.4
-    # Минимальная полезная высота тела.
-    _MIN_BODY_HEIGHT = 40
-    # Длительность анимации раскрытия/сворачивания.
-    _ANIM_DURATION_MS = 150
-
-    def __init__(
-        self,
-        initial_text: str = "",
-        parent: QWidget | None = None,
-        *,
-        dark: bool = True,
-        images: list[str] | None = None,
-    ):
-        super().__init__(parent)
-        self._dark = dark
-        self._text = initial_text or ""
-        self._expanded = True
-        self._anim: QPropertyAnimation | None = None
-
-        c = _theme_colors(dark)
-        container = QFrame(self)
-        container.setObjectName("_reasoning_widget")
-        self._container = container  # ← теперь container уже существует
-        container.setStyleSheet(
-            "QFrame#_reasoning_widget {"
-            f" background: {c.reasoning_bg};"
-            f" border: 1px solid {c.bubble_border};"
-            " border-radius: 6px;"
-            " padding: 4px 10px;"
-            " margin: 2px 0;"
-            "}"
-        )
-        outer = QVBoxLayout(self)
-        outer.setContentsMargins(0, 2, 0, 2)
-        outer.addWidget(container)
-
-        body = QVBoxLayout(container)
-        body.setContentsMargins(0, 0, 0, 0)
-        body.setSpacing(2)
-
-        header_row = QHBoxLayout()
-        header_row.setContentsMargins(0, 0, 0, 0)
-        header_row.setSpacing(4)
-
-        self._header_label = QLabel()
-        self._header_label.setTextFormat(Qt.TextFormat.RichText)
-        header_row.addWidget(self._header_label, stretch=1)
-
-        self._toggle_btn = QPushButton("▲ Свернуть" if self._expanded else "▼ Развернуть")
-        self._toggle_btn.setCursor(Qt.CursorShape.PointingHandCursor)
-        self._toggle_btn.setFocusPolicy(Qt.FocusPolicy.NoFocus)
-
-        self._toggle_btn.setStyleSheet(_action_btn_css(dark))
-        self._toggle_btn.clicked.connect(self._toggle)
-        header_row.addWidget(self._toggle_btn)
-
-        body.addLayout(header_row)
-
-        self._browser = QTextBrowser()
-        self._browser.setReadOnly(True)
-        self._browser.setFrameShape(QFrame.Shape.NoFrame)
-        self._browser.setVerticalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAsNeeded)
-        self._browser.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
-        self._browser.setStyleSheet(
-            "QTextBrowser {"
-            f" background: transparent; border: none; color: {c.reasoning_text};"
-            " font-family: 'Consolas','Cascadia Mono',monospace;"
-            " font-size: 12px; padding: 2px 0; }"
-        )
-        self._browser.setMinimumHeight(0)
-        self._browser.setMaximumHeight(self._compute_max_height())
-        body.addWidget(self._browser)
-
-        self._refresh_browser()
-        self._apply_visibility()
-
-    # ---------------------------------------------------------------
-    # Высота
-    # ---------------------------------------------------------------
-
-    def _compute_max_height(self) -> int:
-        """Потолок высоты: 40 % viewport ближайшего QScrollArea, иначе окна.
-
-        Ищем ``QScrollArea`` вверх по иерархии: ``ChatPanel`` использует
-        ``AutoScrollArea`` (наследник ``QScrollArea``), поэтому обычно
-        находим именно его. Если виджет ещё не встроен — берём высоту
-        окна; если и её нет (headless) — ``_FALLBACK_MAX_HEIGHT``.
-        """
-        p: QWidget | None = self.parent()  # type: ignore[assignment]
-        while p is not None:
-            if isinstance(p, QScrollArea):
-                vh = p.viewport().height()
-                if vh > 0:
-                    return max(self._MIN_BODY_HEIGHT * 2, int(vh * self._MAX_HEIGHT_RATIO))
-                break
-            p = p.parent()  # type: ignore[assignment]
-        try:
-            wh = self.window().height()
-        except Exception:
-            wh = 0
-        if wh > 0:
-            return max(self._MIN_BODY_HEIGHT * 2, int(wh * self._MAX_HEIGHT_RATIO))
-        return self._FALLBACK_MAX_HEIGHT
-
-    def _natural_height(self) -> int:
-        """Естественная высота документа при текущей ширине viewport."""
-        vw = self._browser.viewport().width()
-        if vw <= 0:
-            return self._MIN_BODY_HEIGHT
-        doc: QTextDocument = self._browser.document()
-        doc.setTextWidth(vw)
-        return max(self._MIN_BODY_HEIGHT, int(doc.size().height()) + 8)
-
-    def resizeEvent(self, event):  # noqa: N802 (Qt override)
-        """Пересчитываем потолок при изменении ширины/высоты (0.1.3a).
-
-        Если идёт анимация — не мешаем ей; иначе сразу применяем cap,
-        чтобы при ресайзе окна reasoning не «залипал» на старой высоте.
-        """
-        super().resizeEvent(event)
-        if self._expanded and self._anim is None:
-            self._browser.setMaximumHeight(self._compute_max_height())
-
-    # ---------------------------------------------------------------
-    # Содержимое
-    # ---------------------------------------------------------------
-
-    def _refresh_browser(self) -> None:
-        """Пересобирает HTML из `_text`; высота — по контенту с потолком."""
-        c = _theme_colors(self._dark)
-        safe = (
-            self._text.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;").replace("\n", "<br>")
-        )
-        self._browser.setHtml(f'<div style="color:{c.reasoning_text}; font-style:italic;">{safe}</div>')
-        cap = self._compute_max_height()
-        self._browser.setMaximumHeight(cap)
-        # Внутренний авто-скролл к последнему токену: пользователь видит
-        # свежие мысли, не прокручивая вручную.
-        if self._expanded:
-            QTimer.singleShot(0, self._scroll_body_to_end)
-        self._refresh_header()
-
-    def _scroll_body_to_end(self) -> None:
-        """Скроллит внутренний QTextBrowser к последнему токену."""
-        sb = self._browser.verticalScrollBar()
-        sb.setValue(sb.maximum())
-
-    def _refresh_header(self) -> None:
-        n = len(self._text)
-        unit = (
-            "символ"
-            if n % 10 == 1 and n % 100 != 11
-            else ("символа" if 2 <= n % 10 <= 4 and not (12 <= n % 100 <= 14) else "символов")
-        )
-        self._header_label.setText(
-            f'<span style="color: #7a7a8a; font-size: 11px; font-weight: 600;">'
-            f"💭 Размышления</span> "
-            f'<span style="color: #6a6a7a; font-size: 11px;">· {n} {unit}</span>'
-        )
-
-    # ---------------------------------------------------------------
-    # Видимость и анимация
-    # ---------------------------------------------------------------
-
-    def _apply_visibility(self) -> None:
-        """Мгновенное состояние (без анимации) — для __init__ и set_text."""
-        self._browser.setVisible(self._expanded)
-        if self._expanded:
-            self._browser.setMaximumHeight(self._compute_max_height())
-        else:
-            self._browser.setMaximumHeight(0)
-        self._toggle_btn.setText("▲ Свернуть" if self._expanded else "▼ Развернуть")
-
-    def _stop_anim(self) -> None:
-        """Останавливает текущую анимацию (если идёт)."""
-        if self._anim is not None:
-            with contextlib.suppress(Exception):
-                self._anim.stop()
-            self._anim = None
-
-    def _animate_height(self, *, expand: bool) -> None:
-        """Плавно меняет maximumHeight: 0 ⇄ cap, 150 мс (0.1.3a).
-
-        Вырожденный случай (``start == target``) обрабатываем явно: в
-        PySide6 ``QPropertyAnimation.finished`` не гарантирован для no-op
-        анимаций, а нам критично вызвать ``hide()`` после сворачивания.
-        Для collapse дополнительно ставим ``QTimer.singleShot`` — safety
-        net на случай, если ``finished`` всё равно не сработает.
-        """
-        self._stop_anim()
-        self._browser.setVisible(True)
-        # ``height()`` до первого layout может быть 0. ``max(1, ...)``
-        # гарантирует, что анимация не вырожденная и ``finished`` сработает.
-        start = max(1, self._browser.height())
-        target = self._compute_max_height() if expand else 0
-        if start == target:
-            self._browser.setMaximumHeight(target)
-            if not expand:
-                self._browser.hide()
-            return
-        anim = QPropertyAnimation(self._browser, b"maximumHeight", self)
-        anim.setDuration(self._ANIM_DURATION_MS)
-        anim.setStartValue(start)
-        anim.setEndValue(target)
-        if not expand:
-            anim.finished.connect(self._on_collapse_finished)
-            # Safety net: даже если finished не придёт — тело скроется.
-            QTimer.singleShot(
-                self._ANIM_DURATION_MS + 20,
-                self._finalize_collapse_if_still_collapsed,
-            )
-        anim.start()
-        self._anim = anim
-
-    def _on_collapse_finished(self) -> None:
-        """Сработал ``finished`` анимации сворачивания — скрываем тело."""
-        self._anim = None
-        self._browser.hide()
-
-    def _finalize_collapse_if_still_collapsed(self) -> None:
-        """Safety net: гарантированно скрыть тело после collapse.
-
-        Если ``finished`` уже отработал — no-op. Если пользователь успел
-        развернуть обратно (``_expanded=True``) — не трогаем, чтобы не
-        «моргнуть» открытым блоком.
-        """
-        if not self._expanded:
-            self._browser.hide()
-            self._browser.setMaximumHeight(0)
-
-    def _toggle(self) -> None:
-        """Разворачивает/сворачивает тело с анимацией."""
-        self._expanded = not self._expanded
-        self._toggle_btn.setText("▲ Свернуть" if self._expanded else "▼ Развернуть")
-        self._animate_height(expand=self._expanded)
-        if self._expanded:
-            QTimer.singleShot(self._ANIM_DURATION_MS, self._scroll_body_to_end)
-
-    # ---------------------------------------------------------------
-    # Публичный API (контракт не меняется)
-    # ---------------------------------------------------------------
-
-    def set_text(self, text: str) -> None:
-        self._text = text or ""
-        if self._text and not self._expanded:
-            # Если пришёл непустой текст, а блок свёрнут — разворачиваем.
-            self._expanded = True
-            self._apply_visibility()
-        self._refresh_browser()
-
-    def append_text(self, token: str) -> None:
-        if not token:
-            return
-        was_empty = not self._text
-        self._text += token
-        if was_empty and not self._expanded:
-            # Первый токен — развернуть.
-            self._expanded = True
-            self._apply_visibility()
-        self._refresh_browser()
-
-    def collapse(self) -> None:
-        """Свернуть блок (вызывается в ChatMessageItem.finalize)."""
-        if self._expanded:
-            self._expanded = False
-            self._toggle_btn.setText("▼ Развернуть")
-            self._animate_height(expand=False)
-
-    def apply_theme(self, dark: bool) -> None:
-        """[9.5.1] Перекрашивает виджет под тему."""
-        self._dark = dark
-        c = _theme_colors(dark)
-        container = self._container  # см. `self._container = container` в __init__
-        container.setStyleSheet(
-            "QFrame#_reasoning_widget {"
-            f" background: {c.reasoning_bg};"
-            f" border: 1px solid {c.bubble_border};"
-            " border-radius: 6px;"
-            " padding: 4px 10px;"
-            " margin: 2px 0;"
-            "}"
-        )
-        self._toggle_btn.setStyleSheet(_action_btn_css(dark))
-        self._browser.setStyleSheet(
-            "QTextBrowser {"
-            f" background: transparent; border: none; color: {c.reasoning_text};"
-            " font-family: 'Consolas','Cascadia Mono',monospace;"
-            " font-size: 12px; padding: 2px 0; }"
-        )
-        self._refresh_browser()
-
 
 class TextWidget(QTextBrowser):
     """Markdown-текст ответа модели с авто-высотой под содержимое."""
@@ -1526,20 +1210,13 @@ class ChatMessageItem(QWidget):
         self.mode_name = mode_name
         self._dark = dark
         self._images: list[str] = images or []
-
-        # Внутреннее состояние — по образцу ChatMessage(parts=[...]).
-        self._reasoning_widget: ReasoningWidget | None = None
         self._text_widget: TextWidget | None = None
         self._tool_cards: list[ToolCallCard] = []
 
-        # [UI-2024] ReasoningPanel — первая секция пузыря ассистента.
         self._reasoning_panel: ReasoningPanel | None = None
 
         self._build_ui()
 
-        # Инициализация из переданного content/thinking (обратная совместимость).
-        if thinking:
-            self._ensure_reasoning_widget().set_text(thinking)
         if content:
             self._ensure_text_widget().set_text(content)
         self._image_strip: QWidget | None = None
@@ -1665,16 +1342,6 @@ class ChatMessageItem(QWidget):
             inner.addWidget(bubble, 1)
         outer.addLayout(inner)
 
-    # ---------------------------------------------------------------
-    # Ленивое создание частей
-    # ---------------------------------------------------------------
-
-    def _ensure_reasoning_widget(self) -> ReasoningWidget:
-        if self._reasoning_widget is None:
-            self._reasoning_widget = ReasoningWidget(dark=self._dark)
-            self._parts_layout.addWidget(self._reasoning_widget)
-        return self._reasoning_widget
-
     def _ensure_text_widget(self) -> TextWidget:
         if self._text_widget is None:
             self._text_widget = TextWidget()
@@ -1709,15 +1376,8 @@ class ChatMessageItem(QWidget):
         self.content += token
         self._ensure_text_widget().append_text(token)
 
-    def append_reasoning(self, token: str) -> None:
-        if self.role != "assistant":
-            logger.debug(f"append_reasoning для role={self.role!r} — игнорирую")
-            return
-        self.thinking += token
-        self._ensure_reasoning_widget().append_text(token)
-
     def append_tool_call(self, name: str, arguments_json: str) -> ToolCallCard | None:
-        """[9.5.7] Добавляет карточку tool-call, возвращает её.
+        """Добавляет карточку tool-call, возвращает её.
 
         Возвращённая карточка используется в `ChatPanel._on_tool_started`
         (сохраняется в `_active_tool_card`), а `_on_tool_executed`
@@ -1739,26 +1399,9 @@ class ChatMessageItem(QWidget):
         self.content = new_content
         self._ensure_text_widget().set_text(new_content)
 
-    def update_thinking(self, new_thinking: str) -> None:
-        self.thinking = new_thinking
-        self._ensure_reasoning_widget().set_text(new_thinking)
-
     def _set_content(self, text: str) -> None:
         """Устаревший приватный метод — оставлен как тонкая обёртка."""
         self.update_content(text)
-
-    # ---------------------------------------------------------------
-    # Финализация
-    # ---------------------------------------------------------------
-
-    def finalize(self) -> None:
-        """Свернуть reasoning после завершения ответа."""
-        if self._reasoning_widget is not None:
-            self._reasoning_widget.collapse()
-
-    # ---------------------------------------------------------------
-    # Копирование
-    # ---------------------------------------------------------------
 
     def _copy_to_clipboard(self) -> None:
         """Копирует ВЕСЬ пузырь: reasoning + ответ (+ паспорт, если встроен)."""

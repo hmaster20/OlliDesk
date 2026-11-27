@@ -377,16 +377,13 @@ class ResearchMixin:
     def _on_orchestrator_result(self, result: RunResult) -> None:
         """Обрабатывает полный RunResult: ответ + схема + evidence.
 
-        Вызывается из AgentChatThread после `chunk_received` с полным
-        текстом ответа. Здесь добавляем диаграмму и краткую сводку
-        evidence, затем cleanup.
+        Вызывается из AgentChatThread. Здесь добавляем диаграмму и
+        краткую сводку evidence/coding-флоу, затем cleanup.
         """
         from agents.ollama_client import ChatMessage
         from ui.chat.message_item import ChatDiagramItem
 
         try:
-            if self._last_assistant_widget is not None:
-                self._last_assistant_widget.finalize()
             if result.answer:
                 assistant_message = ChatMessage(
                     role="assistant",
@@ -394,10 +391,8 @@ class ResearchMixin:
                 )
                 self._messages.append(assistant_message)
                 if self._session_id:
-                    self.session_store.save_message(
-                        self._session_id,
-                        assistant_message,
-                    )
+                    self.session_store.save_message(self._session_id, assistant_message)
+
             if result.ascii_diagram or result.mermaid_diagram:
                 diagram_item = ChatDiagramItem(
                     result.ascii_diagram or "",
@@ -447,6 +442,9 @@ class ResearchMixin:
             logger.exception("_on_orchestrator_result failed")
         finally:
             self._reset_send_button()
+            self._current_assistant_parts = []
+            self._current_assistant_text = ""
+            self._current_assistant_reasoning = ""
             self._last_assistant_widget = None
             self._pending_final_answer = ""
             self._last_research_summary = None
