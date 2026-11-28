@@ -774,11 +774,6 @@ QFrame#_research_passport {{
     border-radius: {r.lg}px;
 }}
 
-QFrame#_thought_stream {{
-    background-color: {c.bg};
-    border: 1px solid {c.border};
-    border-radius: {r.lg}px;
-}}
 """
 
 
