@@ -1,19 +1,17 @@
 """Виджет сообщения чата: композитный пузырь из типизированных частей.
 
 4.8.B: `ChatMessageItem` больше не единый `QTextBrowser`, а набор виджетов:
-* `ReasoningWidget` — сворачиваемые размышления модели (`ReasoningPart`);
-* `TextWidget` — markdown-текст ответа (`TextPart`);
-* `ToolCallCard` — карточка вызова инструмента (`ToolCallPart`).
+  * `ReasoningPanel` (ui/chat/reasoning_panel.py) — рассуждения/статусы/инструменты;
+  * `TextWidget` — markdown-текст ответа (`TextPart`);
+  * `ToolCallCard` — карточка вызова инструмента (`ToolCallPart`).
 
-Старый API сохранён:
-* `ChatMessageItem(role, content, thinking=..., mode_name=...)` — конструктор;
-* `update_content(str)` / `update_thinking(str)` — заменяют текст/reasoning;
-* `.content` / `.thinking` — атрибуты (для копирования/отладки).
-
-Новый API — стриминг:
-* `append_text(token)` / `append_reasoning(token)` — доинкрементально;
-* `append_tool_call(name, args_json)` — встроить карточку в пузырь;
-* `finalize()` — вызывается на finish (сворачивает reasoning).
+API:
+  * `ChatMessageItem(role, content, mode_name=..., dark=..., images=...)` — конструктор;
+  * `append_text(token)` — доинкрементальный текст;
+  * `append_tool_call(name, args_json)` — встроить карточку в пузырь;
+  * `reasoning_panel()` — панель рассуждений (пишет ChatPanel/ResearchMixin);
+  * `update_content(str)` — заменяет текст (для загрузки истории);
+  * `.content` — атрибут (для копирования/отладки).
 """
 
 from __future__ import annotations
@@ -1196,7 +1194,6 @@ class ChatMessageItem(QWidget):
         self,
         role: str,
         content: str = "",
-        thinking: str = "",
         mode_name: str = "",
         parent: QWidget | None = None,
         *,
@@ -1206,7 +1203,6 @@ class ChatMessageItem(QWidget):
         super().__init__(parent)
         self.role = role
         self.content = content
-        self.thinking = thinking
         self.mode_name = mode_name
         self._dark = dark
         self._images: list[str] = images or []
@@ -1233,7 +1229,7 @@ class ChatMessageItem(QWidget):
         is_assistant = self.role == "assistant"
         is_tool = self.role in ("tool", "system")
 
-        # [9.5.1] Стиль пузыря по токенам:
+        # Стиль пузыря по токенам:
         # * user — surface_alt, скругление 12, без рамки;
         # * assistant — bubble_bg + тонкая рамка, скругление 10;
         # * tool/system — прозрачный, без рамки.
