@@ -3,12 +3,13 @@
 Руководство для ИИ-агентов (и разработчиков), работающих в этом репозитории.
 
 **OlliDesk** — локальный AI-ассистент для Windows 10: десктоп-IDE на PySide6 (Qt6), в котором
-общаешься с локальными LLM через **Ollama** или встроенный **SLM** (GGUF / llama.cpp),
-с RAG-поиском по проекту, вызовом инструментов и встроенным редактором Monaco. Для
-исследовательских вопросов используется двухмодельный пайплайн **planner (GPU) + analyst (CPU)**
+основной бэкенд — встроенный SLM (GGUF / llama.cpp); Ollama — резервный вектор
+низкого приоритета (включается явно в `backends.enabled`, по умолчанию выключен).
+RAG-поиск по проекту, вызов инструментов, встроенный редактор Monaco.
+Для исследовательских вопросов используется двухмодельный пайплайн planner (GPU) + analyst (CPU)
 через `Orchestrator`; обычные запросы идут через ReAct-цикл `AgentLoop`.
 
-- Актуальная рабочая ветка: **`next_generation`** (в ней реализован OlliDesk 2.0).
+- Актуальная рабочая ветка: `next_generation_2` (в ней реализован OlliDesk 2.0).
 - Пакетный менеджер: **uv** (`uv.lock` в репозитории), но `Makefile` использует `.venv` + `pip`.
 - Целевая платформа: **Windows 10/11**. Приложение запускается как `python main.py`.
 - **Целевое состояние 2.0 (EventBus, ToolSpec v2, Policy Engine, Application Services,
@@ -104,7 +105,7 @@ OlliDesk/
 │   ├── inbox.py             # SessionInbox (durable inbox, pending/running/done/failed)
 │   └── ... (session_store, project_settings)
 ├── ui/                      # Qt-виджеты: главное окно, чат, диалоги, веб-редактор
-│   ├── chat/                # Панель чата (panel), миксины (backends/research), потоки, сообщения
+│   ├── chat/                # Панель чата (panel), миксины (backends/research/ollama_models), потоки, сообщения
 │   ├── dialogs/             # Мастер настройки, настройки, модели, SLM, HF, сессии, промпты,
 │   │                        # permissions_dashboard, memory_dialog, benchmark, export_chat,
 │   │                        # document_preview, profile_editor, agent_settings
@@ -115,6 +116,7 @@ OlliDesk/
 │   ├── file_tree_controller.py    # FileTreeController + GitStatusDelegate
 │   ├── file_tree_delegate.py      # Git-подсветка + QThreadPool
 │   ├── indexing_controller.py     # IndexingController + IndexingThread + ProjectState
+│   ├── ollama_controller.py       # OllamaController + ModelCheckThread (резервный бэкенд)
 │   ├── menus.py             # AppMenuBar
 │   ├── command_registry.py  # CommandRegistry + PaletteCommand
 │   ├── theme.py             # Дизайн-система (токены + QSS)
@@ -214,7 +216,10 @@ profile → session → config → decorator**. `explain_policy` — пошаг�
 из `ChatPanel`/`MainWindow` в чистые Python-классы без Qt: `MemoryService`,
 `ToolService`, `ProjectService`, `ModelService`, `ChatService`. UI вызывает сервис и
 подписывается на сигналы. `ChatService.build_agent_context` готов, но миграция
-`_do_chat/_do_agent` — **`[план 2.8]`**.
+ `_do_chat/_do_agent` — `[план 2.8]`.
+Дублирование внутри `ChatPanel` уже устранено: общие `_project_size()`,
+`_build_agent_context(mode, rag_context)`, `_launch_agent_thread(...)` — единый путь
+запуска для Chat/Plan/Agent. Перенос сборки контекста в `ChatService` — отдельная задача.
 
 **AsyncResource** (`ui/state/async_resource.py`, `[2.9]` реализован) — guard для Qt-виджетов,
 читающих асинхронные данные; состояние `idle/loading/ready/refreshing/error`,
@@ -229,7 +234,8 @@ profile → session → config → decorator**. `explain_policy` — пошаг�
 
 | Модуль | Назначение | Ключевое |
 |---|---|---|
-| `core/app.py` | Bootstrap приложения | `OlliDeskApp`, `main()`; применяет тему, открывает `SetupWizard` при отсутствии конфига |
+| `core/app.py` | Bootstrap приложения | `OlliDeskApp`, `main()`; применяет тему, открывает `SetupWizard` при отсутствии конфига; ставит `QTranslator("qtbase_ru")` из `QLibraryInfo.TranslationsPath` — русские
+стандартные диалоги Qt (QFileDialog, кнопки QMessageBox) |
 | `core/config.py` | Конфигурация (PyYAML + pydantic) | `AppConfig`, `ModelConfig`, `SLMConfig`, `SLMModelInfo`, `ConfirmSettings`, `BackendSettings`, `RerankSettings`, `EmbedModels`, `BrowserConfig`, `SearchConfig`, `MCPConfig`, `MCPServerConfig`, `MemoryConfig`, `ProfileConfig`, `ConfigLoader`, глобальный `config_loader`; енамы `ModelRole`, `ToolPolicy`, `AgentMode`. `DEFAULT_INDEX_EXTENSIONS` (широкий список: C#/Java/Go/…, `~/.ollidesk/config.yaml`), `ConfigLoader._migrate_config` поднимает `schema_version` v1 → v2 и расширяет устаревший дефолтный `index_extensions` (пользовательский список не трогает). `AppConfig.chat_auto_tools: list[str]` — инструменты, выполняемые в CHAT без подтверждения (переопределяется проектным `.ollidesk/config.yaml`). С 9.3.3 `slm.available_models` загружается из `slm_models.yaml`, а `ConfigLoader._save_yaml` не пишет его в `config.yaml`. Новые поля: `soft_budget_time_s`/`soft_budget_tokens`/`soft_budget_iterations` (2.10), `browser: BrowserConfig` (2.11), `search: SearchConfig` (2.13), `mcp: MCPConfig` (7), `memory: MemoryConfig` (4.3), `allow_arbitrary_shell: bool` (0.1.1), `hf_token: str` (9.3.1), `session_overrides: dict[str, ToolPolicy]` (2.6/2.7), `active_profile: str` + `profiles: list[ProfileConfig]` (9.4/9.12), `show_project_tree`, `show_pipeline_selectors`, `open_modified_as_diff`, `index_documents`, `max_document_size_mb`, `document_ocr` |
 | `core/config_v3.py` | Схема конфига v3 | `ConfigV3`, `SecurityCfg`, `ModelsCfg` (`planner`/`analyst`/`analyst_pro`), `ContextCfg` (`policy=dynamic`), `AgentCfg` (`default_flow=linear`, `deep_mode`), `ProjectIntelligenceCfg`, `ToolsPolicyCfg` |
 | `core/config_migrate.py` | Миграция конфига v2 → v3 | `migrate()`, `migrate_file()`; backup `config.yaml.v2.bak`; для CPU-analyst жёстко ограничивает `n_ctx` (8192), раскладывает planner/analyst по `device`/`n_gpu_layers` |
@@ -254,7 +260,7 @@ profile → session → config → decorator**. `explain_policy` — пошаг�
 | `core/roles.py` | 13 ролей-персон (Markdown + YAML-frontmatter) | `RoleManager(roles_dir=None)`, `RoleDefinition`, `reload()`, `default_templates()` |
 | `core/profiles.py` | Профили использования (9.4) | `ProfileConfig`, `ProfileToolPolicies`, `_DEFAULT_PROFILES` (development / research / learning), `default_profiles()`, `builtin_profile_ids()`, `get_default_profile()`, `get_profile_by_id()`. `freedom_level: Literal["safe", "research", "development", "open"]` (9.12); `recommended_model`, `park_roles: dict[str, str]`, `coder_models: list[str]`, `n_ctx_hint`, `run_tests_after_edit`, `snapshot_retention_days` |
 | `core/prompt_watcher.py` | Горячая перезагрузка промптов и ролей | `PromptWatcher` (watchdog `Observer` + debounce 0.4 с); `start()/stop()/is_running`. Поднимается в `MainWindow`, гасится в `closeEvent` |
-| `core/model_registry.py` | Каталог моделей + поддержка tool-calling | `ModelRegistry`, `ModelInfo` |
+| `core/model_registry.py` | Справочник **Ollama**-моделей + кэш поддержки tool-calling | `ModelRegistry`, `ModelInfo`. Объект всегда полностью сконструирован (`models`, `file_path`); файловый I/O (`model_registry.yaml`) — только когда `ollama` в `backends.enabled`. При SLM-only это пустой in-memory справочник. Каталог SLM-моделей — отдельный (`slm_models.yaml`) |
 | `core/search_cache.py` | Кэш результатов web-поиска и порядка реранка (SQLite, TTL 24 ч) | `SearchCache.get()/set()`, `get_list()/set_list()` (JSON-список, ключ реранка с префиксом `rerank\|`) |
 - **`core/services/`** (2.8) — сервисы без Qt:
   - `memory_service.py` — эпизодическая память (4.3): `MemoryService`, `Reflection`, `Decision`, `Preference`, `RecallResult`; FTS5, `~/.ollidesk/memory.db`.
@@ -467,7 +473,8 @@ profile → session → config → decorator**. `explain_policy` — пошаг�
 
 Композиция (актуальная):
 ```
-MainWindow (QMainWindow, ui/main_window.py)
+MainWindow (QMainWindow, ui/main_window.py) — корень композиции.
+Контроллеры: file_tree_controller, indexing_controller, ollama_controller, menu_bar.
 ├── QSplitter (горизонтальный, [320, 800])
 │   ├── левая панель: заголовок проекта, кнопка реиндексации,
 │   │                 QTreeView + GitStatusDelegate, прогресс-бар индексации
@@ -485,13 +492,19 @@ MainWindow (QMainWindow, ui/main_window.py)
 
 | Модуль | Назначение |
 |---|---|
-| `ui/main_window.py` | Оболочка, открытие проекта и список последних, оркестрация индексации, меню, переключение темы. Владеет `SessionStore`, `OllamaClient`, `ModelRegistry`, `RoleManager`, `SystemPromptManager`, `FileIndexer`, `SearchCache`. Контроллеры вынесены: `self.file_tree_controller`, `self.indexing_controller`, `self.menu_bar`. `ModelCheckThread` остался в `main_window.py`. `_do_open_project` показывает структуру при первом открытии (9.2). `_on_editor_tabs_changed`, `_switch_to_chat`, `_switch_to_editor`, `_show_chat_tab`, `_show_editor_tab`, `_diff_current_editor_file`, `_on_show_diff`, `_show_file_diff`, `_install_global_shortcuts`, `_register_palette_commands`, `_on_menu_profile_selected`, `_open_benchmark`, `_open_profile_editor`, `_open_memory_dialog`, `_open_permissions`, `_on_theme_changed_for_editor`, `_stop_all_threads` (без `new_event_loop`), `_do_check_ollama` (через `_OllamaCheckThread`) |
-| `ui/chat/panel.py` | Панель чата с миксинами `BackendsMixin` + `ResearchMixin`. Регистрация инструментов: `_build_registry` обходит `tools.registry.ALL_TOOLS`. `_current_session_overrides()` — `chat_auto_tools`/`tool_policies`/`session_overrides`. `_ensure_memory_service`, `_ensure_inbox`, `_recover_inbox_on_startup`, `_sync_inbox_indicator`, `_build_git_context` (через `ProjectService`), `_build_assistant_message`, `_render_assistant_parts`, `_remember_if_needed`, `_build_reflection`, `_allow_tool_for_session`, `_on_undo_file_snapshot`. Research-режим: `ChatThoughtStream`, `ChatHypothesisItem`, `ChatResearchPassport`; ленивый Orchestrator (`_ensure_orchestrator`, `reset_pipeline`, `_pipeline_status_label`). `_show_reasoning`, `continue_btn` + `_continue_after_limit` + `_continue_unlimited`. `_on_tool_started`/`_on_tool_executed` (композитный пузырь + буфер `_current_assistant_parts`). `set_theme`, `set_dashboard`, `_on_bus_event`, `registry_for_permissions`, `refresh_pipeline_selectors`, `refresh_profiles_selector`, `_apply_profile`, `_on_profile_changed`, `_back_to_development`, `_on_mcp_initialized`, `_start_mcp_init`, `shutdown` |
-| `ui/chat/backends.py` | `BackendsMixin`: `reload_slm`, `_detect_and_load_slm`, `_apply_backend_config`, `_detect_backends`, `_active_backend_label`, `_emit_backend_status`, `_check_ollama_async`, `_on_ollama_check_result`, `_on_slm_loaded`, `_load_slm_async`, `_on_slm_error` |
-| `ui/chat/research.py` | `ResearchMixin`: `_reset_research_state`, `_on_research_mode_detected`, `_on_thought_chunk`, `_on_final_answer_started`, `_on_final_chunk`, `_on_research_summary_ready`, `_should_show_passport`, `_show_research_passport`, `_pipeline_status_label`, `_update_pipeline_status`, `_pipeline_tooltip`, `_ensure_orchestrator`, `reset_pipeline`, `_on_pool_loaded`, `_on_pool_error`, `_on_orchestrator_result`, `_on_orchestrator_event`, `_on_pool_progress` |
+| `ui/main_window.py` | Оболочка, открытие проекта и список последних, оркестрация индексации, меню, переключение темы. Владеет `SessionStore`, `RoleManager`, `SystemPromptManager`, `FileIndexer`, `SearchCache`. Контроллеры: `self.file_tree_controller`, `self.indexing_controller`, `self.ollama_controller`, `self.menu_bar`. **Ollama-клиент, реестр и проверки живут в `OllamaController`** — MainWindow только подключает его сигналы к UI-слотам (`_on_ollama_models_synced`, `_on_model_check_progress`, `_on_model_checked`, `_on_model_check_finished`, `_on_ollama_check_state`, `_on_ollama_check_refused`); `_start_model_check` — тонкий делегат `toggle_tools_check()`, `closeEvent` → `ollama_controller.shutdown()`. `base_url` Ollama — из `config.backends.ollama_url`. `_do_open_project` показывает структуру при первом открытии (9.2); `_on_editor_tabs_changed`, `_switch_to_chat`/`_switch_to_editor`, `_show_chat_tab`/`_show_editor_tab`, `_diff_current_editor_file`, `_on_show_diff`, `_show_file_diff`, `_install_global_shortcuts`, `_register_palette_commands`, `_on_menu_profile_selected`, `_open_benchmark`, `_open_profile_editor`, `_open_memory_dialog`, `_open_permissions`, `_on_theme_changed_for_editor`, `_stop_all_threads` |
+| `ui/chat/panel.py` | Панель чата с миксинами `BackendsMixin` + `ResearchMixin` + `OllamaModelsMixin`. Поля и виджеты создаются в `ChatPanel.__init__`/`_setup_ui`, миксины обращаются к ним через `self`. Регистрация инструментов: `_build_registry` обходит `tools.registry.ALL_TOOLS`; `_current_session_overrides()` — `chat_auto_tools`/`tool_policies`/`session_overrides`. Запуск ReAct: `_project_size()` → `_resolve_research_mode()` → `_build_agent_context(mode, rag_context)` → `_launch_agent_thread(...)` — единый путь для Chat/Plan/Agent. Клиент и имя модели — только из `_client_and_model(mode)` / `active_model_name()`. `_ensure_memory_service`, `_ensure_inbox`, `_recover_inbox_on_startup`, `_sync_inbox_indicator`, `_build_git_context` (через `ProjectService`), `_build_assistant_message`, `_render_assistant_parts`, `_remember_if_needed`, `_build_reflection`, `_allow_tool_for_session`, `_on_undo_file_snapshot`. Research-визуал: `ReasoningPanel` внутри пузыря, `ChatHypothesisItem`, `ChatResearchPassport` (рендер — в `ResearchMixin`). `continue_btn` + `_continue_after_limit` + `_continue_unlimited`; `set_theme`, `set_dashboard`, `_on_bus_event`, `registry_for_permissions`, `refresh_pipeline_selectors`, `refresh_profiles_selector`, `_apply_profile`, `_on_profile_changed`, `_back_to_development`, `_start_mcp_init`, `_on_mcp_initialized`, `shutdown` |
+| `ui/chat/backends.py` | `BackendsMixin`: `reload_slm`, `_detect_and_load_slm`, `_apply_backend_config`, `_detect_backends`, `_active_backend_label`, `_emit_backend_status`, `_check_ollama_async`, `_on_ollama_check_result`, `_on_slm_loaded`, `_load_slm_async`, `_on_slm_error`. Авто-скачивание SLM удалено (`_download_and_load_slm`/`_on_slm_progress`/`_on_slm_downloaded`):
+модели ставятся через `SLMModelsDialog` или мастер; `_SLMDownloadThread` остаётся в
+`threads.py` для диалога, `_on_slm_error` — общий обработчик загрузки |
+| `ui/chat/research.py` | `ResearchMixin`: `_reset_research_state`, `_on_research_mode_detected`, `_on_thought_chunk`, `_on_final_answer_started`, `_on_final_chunk`, `_on_research_summary_ready`, `_should_show_passport`, `_show_research_passport`, `_pipeline_status_label`, `_update_pipeline_status`, `_pipeline_tooltip`, `_ensure_orchestrator`, `reset_pipeline`, `_on_pool_loaded`, `_on_pool_error`, `_on_orchestrator_result`, `_on_orchestrator_event`, `_on_pool_progress`. Паспорт рендерится только здесь (дубль в panel.py удалён); evidence-сводка выводится
+внутри блока `if result.evidence_ids`; `_on_pool_error` закрывает пул (без утечки VRAM),
+`reset_pipeline` — `try/finally` |
+| `ui/chat/ollama_models.py` | `OllamaModelsMixin` — Ollama-селектор ChatPanel: `set_registry`, `update_models`/`update_model_list`, `_update_model_list`, `_update_model_selector_visibility` (прячет combo/🔄/статус, когда Ollama выключена), `_update_model_status`/`update_model_status`, `_build_registry_model_tooltip`, `set_model`, `get_current_model`, `_on_model_changed`, `_save_current_settings`, `_ollama_mode_guard` (Plan/Agent только для моделей с tools), `_check_mode_compatibility`, `set_checking_state`, `set_refresh_button_text`. Поля — в ChatPanel; аннотации для mypy — под `TYPE_CHECKING` |
+| `ui/ollama_controller.py` | `OllamaController` (QObject) + `ModelCheckThread`. Владеет `OllamaClient`, `ModelRegistry`, потоками проверки доступности (`_OllamaCheckThread`) и tools (`ModelCheckThread`); состояние `is_connected`/`available_models`/`is_checking`. API: `check_connection()`, `toggle_tools_check()`, `stop_tools_check()`, `shutdown()`, свойства `registry`/`base_url`. Сигналы: `models_synced(list)`, `check_progress(str,int,int)`, `model_checked(str,bool)`, `check_finished(dict)`, `check_state_changed(str: checking/stopping/idle/background)`, `check_refused(str: disabled/unavailable)`. Ни одного HTTP-запроса, если Ollama не в `backends.enabled`. Сигнал потока называется `check_finished` — чтобы не перекрывать `QThread.finished` |
+| `ui/chat/reasoning_panel.py` | `ReasoningPanel` — панель рассуждений внутри пузыря ассистента: `append_thought_token`/`append_thought_block`, `append_action`, `append_result`, `append_nudge`, `append_phase`, `append_status`, `mark_interrupted` |
 | `ui/chat/threads.py` | Мост async ↔ Qt: `AgentChatThread` (роутинг в `Orchestrator`/`AgentLoop`, `inbox_id`+`inbox`, `tool_service`), `RagSearchThread`, `WebSearchThread`, `_OllamaCheckThread`, `_SLMLoadThread`, `_SLMDownloadThread`, `_ModelPoolLoadThread` (последовательная загрузка, per-role timeout 90 с, LRU), `_BenchmarkThread`. Низкоуровневые `text_delta`/`reasoning_delta`/`stream_started`/`stream_finished`; `budget_warning`/`budget_exceeded`/`agent_finished` |
-| `ui/chat/message_item.py` | Композитный «пузырь»: `ReasoningWidget` + `TextWidget` + `ToolCallCard`. `render_markdown` — вручную, `re` + `pygments`, с поддержкой заголовков/списков/чек-листов/таблиц/цитат/кода. `ChatActivityItem`, `ChatSourcesItem`, `ChatHypothesisItem`, `ChatDiagramItem`. `ToolCallCard` с diff-режимом для `write_file`/`apply_patch` (📂/🔍/↩), `_truncate_preview`, `_escape_diff`, `_add_lsp_link` (10.8), `snapshot_undo_requested` (10.9), `show_diff_requested`, `open_in_editor_requested` |
-| `ui/chat/thought_stream.py` | `ChatThoughtStream`: серый лог рассуждений, `append_thought_token`, `append_action`, `append_result`, `append_hypothesis`, `append_nudge`, `append_phase`, `append_status`, `mark_interrupted` |
+| `ui/chat/message_item.py` | Композитный «пузырь»: `ReasoningPanel` + `TextWidget` + `ToolCallCard`. `render_markdown` — вручную, `re` + `pygments`, с поддержкой заголовков/списков/чек-листов/таблиц/цитат/кода. `ChatActivityItem`, `ChatSourcesItem`, `ChatHypothesisItem`, `ChatDiagramItem`. `ToolCallCard` с diff-режимом для `write_file`/`apply_patch` (📂/🔍/↩), `_truncate_preview`, `_escape_diff`, `_add_lsp_link` (10.8), `snapshot_undo_requested` (10.9), `show_diff_requested`, `open_in_editor_requested` |
 | `ui/chat/research_passport.py` | `ChatResearchPassport`: финальный паспорт исследования — выводы агента, KPI, прочитанные файлы, гипотезы, копирование в Markdown |
 | `ui/file_tree_delegate.py` | Git-подсветка в дереве, `git status --porcelain` в `QThreadPool` (`_GitStatusWorker`), `_running`-флаг |
 | `ui/file_tree_controller.py` | `FileTreeController`: `QTreeView` + `GitStatusDelegate` + файловые операции. Сигналы: `file_open_requested`, `file_renamed`, `file_deleted`, `branch_changed`, `file_diff_requested` |
@@ -508,7 +521,7 @@ MainWindow (QMainWindow, ui/main_window.py)
 | `ui/widgets/collapsed_placeholder.py` | `CollapsedPlaceholder`: виртуализация длинных чатов, порог 80 |
 | `ui/widgets/live_events.py` | **2.5**: `QtEventBus` (QObject-мост), `LiveEventsPanel` (фильтр по kind, «только важное», авто-скролл) |
 | `ui/state/async_resource.py` | **2.9**: `AsyncResource[T]`, `ResourceState`; `begin_load`, `set_value`, `set_error`, `loaded()`, `value_or()` |
-| `ui/dialogs/wizard.py` | Мастер первой настройки (4 страницы). `ignore_errors = true` в mypy |
+| `ui/dialogs/wizard.py` | Мастер первой настройки (4 страницы): тема → каталоги данных/моделей → бэкенд → подтверждение. Полностью в теме приложения: `ClassicStyle` + QSS из токенов `ui.theme` + `QPalette` (без нативных светлых полос Windows), тёмный заголовок окна через DWM. `DiskFreePill` — «облачко» свободного места **отдельно** для диска каталога данных и диска каталога моделей; `MODELS_MIN_FREE_GB = 20` ГБ → жёлтое предупреждение и предложение выбрать другой диск при «Далее». Диалоги выбора папки — Qt (`DontUseNativeDialog`), русские через `qtbase_ru`. Каталог моделей следует за каталогом данных, пока не изменён вручную; кастомный путь пишется в `models_dir.txt` |
 | `ui/dialogs/settings_dialog.py` | Глобальные и проектные настройки индексации; вкладка «Бэкенды LLM» |
 | `ui/dialogs/model_manager_dialog.py` | Модели Ollama: таблица, sync, `ollama pull` |
 | `ui/dialogs/slm_models_dialog.py` | Менеджер GGUF-моделей. **9.3.1**: кнопка «🔍 Поиск HF» (`_open_hf_dialog`, `_on_hf_download`, `_on_hf_add_to_catalog`); **9.3.3**: запись в `slm_models.yaml` через `save_slm_models` |
@@ -573,7 +586,7 @@ Diff из карточки `write_file`/`apply_patch` (`ToolCallCard.show_diff_r
            │                   coding_flow, tests_passed/failed/errors, patches, iterations)
            │       ChatPanel: ответ, ChatDiagramItem, сводка evidence/тестов
            └─ иначе AgentLoop.run(ctx, history, on_token, on_tool_request, ...):
-               ├─ research_mode? on_thought → ChatThoughtStream,
+               ├─ research_mode? on_thought → ReasoningPanel пузыря,
                │                  on_token только для финального ответа → паспорт
                ├─ _build_system_prompt():
                │    фиксированные: tool-instruction + role + mode-prompt + проект
@@ -634,7 +647,7 @@ Natural exit по `finish_reason=stop`. При `budget.exceeded` (2.10): в CHAT
 | Раздельные эмбеддинги (код/документация) | `core/config.py::EmbedModels` + `fs/vector_store.py::category_for_language` |
 | Бюджет контекста под модель | `core/context_budget.py`, `core/budget.py` |
 | Части сообщения | `agents/ollama_client.py` (`TextPart`/`ReasoningPart`/`ToolCallPart`/`ToolResultPart`) |
-| Композитный пузырь | `ui/chat/message_item.py` (`ReasoningWidget`/`TextWidget`/`ToolCallCard`) |
+| Композитный пузырь | `ui/chat/message_item.py` (`ReasoningPanel`/`TextWidget`/`ToolCallCard`) |
 | События UI / логи → UI | `core/event_bus.py`, `core/events.py`, `ui/widgets/live_events.py` |
 | Политики инструментов (единая точка) | `core/policy.py::effective_policy` / `explain_policy` |
 | Capabilities инструментов | `agents/tool_registry.py::ToolSpec` + `@tool(capabilities=...)` |
@@ -654,6 +667,10 @@ Natural exit по `finish_reason=stop`. При `budget.exceeded` (2.10): в CHAT
 | Durable inbox | `state/inbox.py`, `ChatPanel._ensure_inbox` |
 | Эпизодическая память | `core/services/memory_service.py`, `ui/dialogs/memory_dialog.py` |
 | Режимы свободы | `core/policy.py::_FREEDOM_MATRIX`, `ProfileConfig.freedom_level` |
+| Ollama-селектор моделей (UI) | ui/chat/ollama_models.py (OllamaModelsMixin) |
+| Ollama: доступность и проверка tools | ui/ollama_controller.py (OllamaController + ModelCheckThread) |
+| Ollama-справочник моделей | core/model_registry.py (model_registry.yaml, только при включённой Ollama) |
+| Свободное место и порог 20 ГБ в мастере | ui/dialogs/wizard.py (DiskFreePill, MODELS_MIN_FREE_GB) |
 
 ---
 
@@ -695,6 +712,18 @@ Natural exit по `finish_reason=stop`. При `budget.exceeded` (2.10): в CHAT
   (`threading.Thread` + `asyncio.Queue` + `run_coroutine_threadsafe` + `Lock`).
 - Подписчики `EventBus` **не должны блокировать GUI**; тяжёлая работа — в worker'е.
   Для UI-подписки используется `QtEventBus` (QObject-мост; AutoConnection → QueuedConnection).
+
+**Композиция UI**
+- Миксины ChatPanel (`BackendsMixin` / `ResearchMixin` / `OllamaModelsMixin`) не имеют
+`__init__`: поля и виджеты создаёт ChatPanel, миксин обращается к ним через `self`;
+для mypy — class-level аннотации (в `ollama_models.py` — под `TYPE_CHECKING`).
+- Порядок MRO: QWidget → BackendsMixin → ResearchMixin → OllamaModelsMixin
+(стережёт `tests/ui/test_panel_mro.py`, он же запрещает копии методов в panel.py).
+- Контроллеры MainWindow (`FileTreeController` / `IndexingController` / `OllamaController`) —
+QObject с сигналами: владеют потоками и состоянием, не знают про виджеты. Тексты
+статус-бара, кнопок и диалогов остаются в MainWindow.
+- «Какая модель/клиент» — только `active_model_name()` / `_client_and_model(mode)`.
+`get_current_model()` — деталь Ollama-селектора (при активном SLM возвращает `""`).
 
 **Логирование**
 - `from loguru import logger` на уровне модуля. Никакого `logging.getLogger`, кроме двух
@@ -825,7 +854,7 @@ uv run pytest --cov=agents --cov=core --cov=fs --cov=state --cov=tools --cov=ui 
 - **ui:** `test_tool_confirmation_coerce.py`, `test_auto_scroll.py`, `test_theme_tokens.py`,
   `test_tool_call_card.py`, `test_activity_state.py`, `test_command_registry.py`,
   `test_collapsed_placeholder.py`, `test_chat_commands.py`, `test_chat_export.py`,
-  `test_panel_mro.py`, `test_profiles.py`, `test_reasoning_widget.py` (0.1.3a),
+  `test_panel_mro.py`, `test_profiles.py`,
   `test_history_save.py` (0.1.3b), `test_history_restore.py` (0.1.3c),
   `test_model_selection.py` (0.1.4), `test_live_events.py` (2.5),
   `test_async_resource.py` (2.9), `test_async_resource_integration.py` (9.11),
@@ -934,15 +963,12 @@ uv run pytest --cov=agents --cov=core --cov=fs --cov=state --cov=tools --cov=ui 
     `_on_chunk`/`_on_thinking`/`_on_tool_*`; `_build_assistant_message` собирает
     `ChatMessage(parts=[...])`, `_render_assistant_parts` восстанавливает композитный пузырь
     при `load_history`. `session_store` пишет `parts_json` + `content`.
-21. **`ReasoningWidget` — авто-высота с максимумом 40 % viewport чата** + внутренний
-    авто-скролл + `QPropertyAnimation` при разворачивании/сворачивании (150 мс). `setFixedHeight`
-    больше не применяется.
 22. **`EventBus` реализован.** Подписчики **не должны блокировать GUI**; тяжёлая работа —
     в worker'е через `QThread`. `QtEventBus` — QObject-мост, AutoConnection → QueuedConnection.
     `EventBus.emit()` не держит `lock` во время вызова подписчиков — защита от дедлока при
     рекурсивном `emit()`.
 23. **`ToolSpec`/`capabilities` реализованы.** Для новых инструментов `capabilities` —
-    обязательны; `secrets` — всегда excluded в `effective_policy`. `Policy Engine` заменяет
+    обязательны; `secrets` — всегда excluded в `effective_policy`. `Policy Engine` заменил
     `_apply_config_policies`; приоритет `security > secrets > mode > freedom > profile >
     session > config > decorator`.
 24. **Shell allowlist реализован** (0.1.1). Dangerous mode (`allow_arbitrary_shell=True`)
@@ -988,3 +1014,4 @@ uv run pytest --cov=agents --cov=core --cov=fs --cov=state --cov=tools --cov=ui 
     фазах 0.1, 2.5–2.9, 4.5–4.9, 5–10. Если правишь код в области, упомянутой в плане,
     сверяйся с текущим разделом и обновляй статус (`[ ]` → `[x]`). **Пункты, помеченные
     как `[план X.Y]`, ещё не реализованы** — не считай их доступными в коде.
+
