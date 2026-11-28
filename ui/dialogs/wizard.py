@@ -32,17 +32,12 @@ from PySide6.QtWidgets import (
     QWizard,
     QWizardPage,
 )
-
-from core.config import AppConfig, save_config
+from core.config import AppConfig, SLMConfig, save_config
 from core.utils import get_app_data_dir, set_app_data_dir
 
 # Минимум свободного места на диске каталога моделей, ГБ.
 MODELS_MIN_FREE_GB = 20.0
 
-
-# ============================================================================
-# Диски: свободное место и имя диска для конкретного пути
-# ============================================================================
 def _disk_anchor(path: Path) -> Path:
     """Ближайший существующий предок пути (для shutil.disk_usage)."""
     anchor = path
@@ -401,6 +396,7 @@ class SetupWizard(QWizard):
 
             # Указатель кастомного каталога моделей; если выбран дефолтный —
             # убираем устаревший указатель от прошлых запусков.
+
             pointer_file = self._data_dir / "models_dir.txt"
             default_models_dir = self._data_dir / "models"
             if self._models_dir.resolve() != default_models_dir.resolve():
@@ -418,7 +414,6 @@ class SetupWizard(QWizard):
             QMessageBox.critical(self, "Ошибка", f"Не удалось сохранить конфигурацию:\n{e}")
 
     def _build_config(self) -> AppConfig:
-        """Собирает AppConfig из выборов, сделанных на страницах визарда."""
         if self._selected_backend == "ollama":
             enabled = ["ollama", "local_slm"]
             priority = ["ollama", "local_slm"]
@@ -426,7 +421,6 @@ class SetupWizard(QWizard):
             enabled = ["local_slm"]
             priority = ["local_slm", "ollama"]
 
-        # Ссылка на страницу сохраняется в _setup_pages() — без поиска по дереву.
         dismissed = (
             self._confirmation_page.dismiss_checkbox.isChecked()
             if self._confirmation_page is not None
@@ -441,8 +435,8 @@ class SetupWizard(QWizard):
             recent_projects=[],
             wizard_dismissed=dismissed,
             backends={"enabled": enabled, "priority": priority, "ollama_url": url},
+            slm=SLMConfig(models_dir=str(self._models_dir)),
         )
-
 
 # ============================================================================
 # Страницы
