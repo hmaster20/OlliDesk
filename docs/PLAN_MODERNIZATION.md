@@ -45,6 +45,46 @@ allowlist + dangerous mode, audit log для всех инструментов.
 
 ---
 
+## Фаза 0 — Критические баги (P0, блокируют остальные пункты)
+
+### 0.2 Пробелы исчезают при построчном стриминге SLM — `[ ]`
+
+Проблема: при стриминге `LocalLLMClient._generate` текст склеивается, читать невозможно.
+`chat_format="chatml"` убран ранее именно из-за этого, но баг воспроизводится снова.
+[ ] Локализовать слой ДО правок: изолированный скрипт вне Qt — `repr()` каждого
+`delta.content` из `create_chat_completion(stream=True)`; сравнить с non-stream и с
+`create_completion`. Не трогать вслепую `raw.replace("▁"," ").replace("Ġ"," ")`.
+[ ] Гипотезы по убыванию: (а) detokenize стрима в wheel `llama-cpp-python` режет
+ведущий пробел чанка (byte-fallback/special); (б) путь шаблона GGUF без `chat_format`;
+(в) UI: `render_markdown` схлопывает пробелы в HTML + `.strip()` по строкам.
+[ ] Фикс по результату диагностики: accumulate+diff detokenize в `_generate`;
+либо `create_completion` с явно применённым шаблоном; либо обновление wheel;
+если причина в UI — сохранение пробелов (`pre-wrap`) в `TextWidget`.
+Тесты: `tests/agents/test_stream_spaces.py` (фейковый Llama, токены
+`["Привет", " мир", "Ġfoo"]` → сборка с пробелами), `tests/ui/test_text_widget_spaces.py`.
+
+### 0.3 Qwen3-30B-A3B (MoE) не вызывает инструменты — `[ ]`
+
+Проблема: SLM tool-calling — только текстовый парсинг (`tools` не передаётся в
+`create_chat_completion`); инструкция требует голый JSON, а Qwen3-2507/GLM-4.5
+нативно тяготеют к своим форматам; `tool_call_parser.py` их не знает.
+[ ] `agents/tool_dialects.py`: диалекты `json` / `qwen3_xml` / `glm45` / `harmony`.
+Qwen3: `<tool_call><function=…><parameter=…>`; GLM-4.5: `<tool_call>name<arg_key>…`;
+gpt-oss: harmony-каналы (`<|channel|>…to=functions…<|message|>`) — нужен wheel с
+native-парсингом либо свой парсер + stop-токены.
+[ ] Per-arch диалект инструкции в `LocalLLMClient._build_tool_instruction`
+(по `arch`/тегам/`tool_dialect` из каталога, см. 4.10).
+[ ] GBNF (4.7.J) применять ТОЛЬКО к `json`-диалекту; нативные XML/harmony —
+парсер, не грамматика.
+[ ] Исправить `is_thinking` в каталоге: Qwen3-30B-A3B-Instruct-2507 — non-thinking
+(суффикс `/no_think` и `_ThinkParser` сейчас работают вхолостую).
+[ ] Опционально native `tools=` в `create_chat_completion`, если wheel поддерживает.
+Тесты: `tests/agents/test_tool_dialects.py` (glm45/harmony/qwen3_xml на мок-стримах),
+e2e «мок-стрим → tool_call → execute», подмножество Coding Bench.
+При закрытии: AGENTS.md §4 (`tool_dialects`), §12 (диалекты и `is_thinking` 2507).
+
+---
+
 ## Фаза 2 — Архитектурные остатки
 
 ### 2.3 Управление потоками и отмена — `[~]` частично
@@ -128,9 +168,10 @@ allowlist + dangerous mode, audit log для всех инструментов.
 вынесен из `config.yaml`; Qwen3-Coder-30B-A3B (MoE), Qwen2.5-14B, Qwen2.5-Coder-32B —
 в `_DEFAULT_SLM_MODELS`; HF-поиск (`agents/hf_search.py`, `ui/dialogs/hf_dialog.py`).
 
-- [ ] **Расширение каталога под разные сценарии.** В `SLMModelInfo` добавить поля
-      `task_tags: list[str]` (например, `["chat", "coding", "reasoning", "docs", "fast"]`)
-      и `recommended_for`. Заполнить для моделей:
+- [ ] **Расширение каталога под разные сценарии.**  В  `SLMModelInfo`  добавить поля
+ `task_tags: list[str]`  (например,  `["chat", "coding", "reasoning", "docs", "fast"]` )
+и  `recommended_for` . Поля добавлять в той же `schema_version=2`, что 4.9/4.10
+(одна миграция `slm_models_io.py`, не три). Заполнить для моделей:
       - `Qwen2.5-7B-Instruct` (Q4_K_M/IQ4_XS) — чат, быстрый ассистент.
       - `Qwen2.5-Coder-7B-Instruct` (Q4_K_M) — локальная разработка (Python/C#).
       - `Qwen2.5-Coder-14B-Instruct` (Q4_K_M) — сложный кодинг.
@@ -185,12 +226,19 @@ allowlist + dangerous mode, audit log для всех инструментов.
 **Сделано:** `agents/benchmark.py` + `ui/dialogs/benchmark_dialog.py` — инструмент
 готов, отчёт CSV/Markdown.
 
-- [ ] **Прогон моделей на референсном железе (Dell T1200 / 128 ГБ RAM) и минимальном
-      (8-16 ГБ RAM, без GPU)**: 7B/14B/32B на 8k/16k/32k/64k. Записать
+- [ ] Прогон моделей на референсном железе (Dell T1200 / 128 ГБ RAM) и минимальном
+      (8-16 ГБ RAM, без GPU): 7B/14B/32B на 8k/16k/32k/64k. Записать
       `ttft_ms`/`tok_s`/`ram_mb` в `docs/BENCHMARK.md`. Без этих цифр нельзя обоснованно
       настраивать авто-рекомендации (4.7.E) и выбирать между 7B и 14B в `_ModelPoolLoadThread`.
-- [ ] **Прогон с `kv_cache_type=q8_0` vs `f16`** — измерить выигрыш по RAM и потерю
-      по качеству. Особенно важно для CPU-analyst, где KV-кэш — значительная часть RAM.
+- [ ] Прогон с `kv_cache_type=q8_0` vs `f16` — измерить выигрыш по RAM и потерю
+по качеству. Особенно важно для CPU-analyst, где KV-кэш — значительная часть RAM.
+- [ ] A/B квантов (4.10): UD-Q4_K_XL vs Q4_K_M на одной модели (первый кандидат —
+Qwen3-Coder-30B-A3B): TTFT/tok/s + pass@1 из Coding Bench. Цифры — в `docs/BENCHMARK.md`,
+источник для советующих рекомендаций.
+- [ ] MoE Hybrid (4.8): CPU-only vs hybrid на T1200 — TTFT/tok/s/VRAM. Дефолт
+`slm.moe_hybrid=off` до появления цифр.
+- [ ] Гиганты (4.10, по явному согласию): GLM-4.5-Air / gpt-oss-120b — время загрузки
+с NVMe, tok/s, RAM-эвикция. Оценки до замера помечать «оценка».
 
 ### 4.7.E Hardware-Aware Task Classifier & Recommender — `[~]`
 
@@ -205,9 +253,12 @@ allowlist + dangerous mode, audit log для всех инструментов.
 - [ ] **`agents/model_recommender.py`** — `recommend_model(task_type, hardware, catalog) -> list[RecommendedModel]`.
       Система **сама** сопоставляет требования модели с доступной RAM/VRAM пользователя
       и возвращает ранжированный список с обоснованием.
-- [ ] **Feedback loop (👍/👎).** Отдельная простая задача — кнопки в UI-пузыре → запись
-      в `~/.ollidesk/feedback.db` → будущий few-shot для планировщика / коррекция
-      весов в `model_recommender`. Раньше LoRA/Self-RAG (отклонено в 4.7.F).
+- [ ] Feedback loop (👍/👎). Отдельная простая задача — кнопки в UI-пузыре → запись
+в `~/.ollidesk/feedback.db` → будущий few-shot для планировщика / коррекция
+весов в `model_recommender`. Раньше LoRA/Self-RAG (отклонено в 4.7.F).
+- [ ] Тон рекомендаций — советующий (принципы в 4.10): «Совет», «На вашем железе…»,
+«Попробовать»; без авто-переключения модели и без авто-скачивания.
+
 
 ### 4.7.G Адаптивный UI и рекомендации — `[ ]`
 
@@ -282,8 +333,11 @@ Ollama применяет их на лету, но не оптимизирует
       (или `chat`) при `op_type="tool_call"`. Модель физически не сможет выдать невалидный JSON.
 - [ ] **Структурированные ответы**: Использовать GBNF для классификатора (3B) и планировщика,
       чтобы они всегда возвращали валидный JSON с нужными полями.
-- [ ] **Fallback**: Если грамматика по каким-то причинам не сработала, использовать текущий
-      текстовый парсинг `extract_tool_calls`.
+- [ ] Fallback: Если грамматика по каким-то причинам не сработала, использовать текущий
+текстовый парсинг `extract_tool_calls`.
+- [ ] Ограничение (0.3): GBNF — только для `json`-диалекта. Модели с сильным нативным
+приоритетом (Qwen3 XML / GLM-4.5 / harmony) обслуживаются парсером диалектов
+`agents/tool_dialects.py`, грамматику к ним не применять.
 
 ### 4.7.F Отклонено (для справки) — `[-]`
 
@@ -291,6 +345,139 @@ Ollama применяет их на лету, но не оптимизирует
   без GPU для обучения — недели работы без измеримого результата.
 - **«Переключение за ~100 мс простой сменой указателя»** — нереалистично: LRU решает
   именно эту задачу, выигрыш — разница между загрузкой и обращением к прогретой модели.
+
+### 4.8 MoE Hybrid: Attention/Router в VRAM, эксперты в RAM — `[ ]`
+
+Основа: `Agents3_MoE_from_Google.md`. Патч Google — ориентир, НЕ копипаст:
+сигнатуры и поля в реальном коде отличаются. Инференс стандартных GGML-типов
+изменений не требует; работа — в размещении весов.
+- [ ] `agents/gguf_reader.py`: детект MoE (`{arch}.expert_count`, `expert_used_count`)
++ парсинг секции tensor-info (сейчас пропускается) с таблицей block-size по GGML-типам
+(Q4_K_M — блочный, не `numel×bytes`) + учёт split-частей. Поля GGUFMeta только
+ДОБАВЛЯТЬ (`expert_count`, `non_expert_size_mb`, `shared_expert_size_mb`,
+`total_size_mb`); существующие `n_layer`/`n_ctx_train` и KV-property не переименовывать.
+- [ ] `agents/slm_optimizer.py`: ветка `_try_optimize_moe_hybrid` между стратегией 1
+и fallback. Новые поля `OptimizedParams`: `placement_mode`, `tensor_buft_overrides`.
+`n_ctx` hybrid = остаток usable VRAM после non-expert весов (q8 KV + flash_attn).
+- [ ] `agents/local_llm_client.py`: проброс `tensor_buft_overrides` в `Llama(...)`;
+проверка поддержки через `inspect.signature(Llama.__init__)`.
+- [ ] Безопасный fallback: если wheel без overrides — повторный `optimize` без hybrid
+→ CPU-only. НЕ просто убирать overrides при `n_gpu_layers=-1` (все эксперты в 4 ГБ → OOM).
+- [ ] `ui/chat/threads.py::_ModelPoolLoadThread.factory`: проброс новых полей
+(factory пересобирает `OptimizedParams` поле-за-полем). Device: для MoE-analyst
+`device="HYBRID"` (или AUTO), dense-analyst остаётся CPU.
+- [ ] `agents/slm_selector.py`: бонус за `is_moe` внутри `_score_model` при
+«мало VRAM + много RAM»; сигнатуры `select_pair`/`select_park` НЕ менять.
+- [ ] Проверить wheel на `tensor_buft_overrides`; при отсутствии — сборка/обновление
+(стык с `docs/Notes.md` и backlog `uv.lock`).
+- [ ] Конфиг `slm.moe_hybrid: auto|off` (дефолт off до цифр 4.7.B).
+Применимость per-model: считать из tensor-stats, не предполагать. gpt-oss-120b
+non-expert может уложиться в ~3.1 ГБ usable + q8 KV modest ctx; GLM-4.5-Air —
+вероятно нет → CPU-lane. Решение принимает оптимизатор.
+
+Тесты: `tests/agents/test_moe_hybrid.py`, `tests/agents/test_moe_selector.py`
+(адаптированные под реальные API: `HardwareProfile.gpus: tuple`, `CPUInfo.model`;
+конвенции §9 AGENTS.md).
+При закрытии: AGENTS.md §12 — правило «для MoE Hybrid n_ctx ограничивается остатком
+VRAM после non_expert_size_mb».
+
+### 4.9 Хранилище моделей в раскладке LM Studio (общий каталог) — `[ ]`
+
+Цель: один каталог моделей для OlliDesk и LM Studio. Канонический путь:
+`models/<publisher>/<repo-name>/<file.gguf>` (ровно два уровня вложенности).
+Идентичность уже готова: `SLMModelInfo.repo = "<publisher>/<repo-name>"` + `file`.
+- [ ] Единый резолвер в `agents/download_slm.py`: `model_dir_for(repo, file)` +
+рекурсивный индекс `filename → Path` с кэшем и инвалидацией (`reset_models_dir_cache`,
+после download/delete/move). Индекс обязателен: `select_park`/`_score_model` дёргают
+`is_model_installed` на каждую модель — per-call `rglob` недопустим.
+- [ ] Чтение двух раскладок: вложенная (приоритет) + старая плоская (legacy-fallback).
+Запись новых скачек — только вложенная. Split-части и `mmproj-*.gguf` — в той же
+папке модели (`model_total_size_mb` уже работает от `path.parent`, не трогать).
+- [ ] Подпапки HF (Unsloth): `UD-Q4_K_XL/model-00001-of-00002.gguf` → flattening до
+`<publisher>/<repo>/<basename>`; `repo_subdir` хранить отдельно для `allow_patterns`.
+`_SPLIT_PART_RE` и `target_dir / filename` сейчас ломаются на слэше — починить.
+- [ ] Импорт общего каталога: скан `*/*/*.gguf`, запись в `slm_models.yaml` с
+`repo="<publisher>/<dir>"`, `origin="local"`; `mmproj-*`/projector — не chat-модели,
+писать в опциональное поле `mmproj_file` (задел под фазу 5 vision).
+- [ ] Мастер/настройки: опция «Каталог LM Studio» с автодетектом
+(`~/.lmstudio/models`, `~/.cache/lm-studio/models`); `DiskFreePill` уже считает по диску.
+- [ ] Кнопка миграции «Перенести в раскладку LM Studio» в `SLMModelsDialog`:
+плоские → вложенные по `repo`; без записи каталога → `local/<stem>/` с предупреждением.
+Только с подтверждением; split-части переносятся целиком.
+- [ ] `schema_version` 1→2 в `slm_models_io.py` (опциональные `mmproj_file`, `origin`,
+поля 4.5/4.10 — в той же миграции); `merge_with_defaults` сохраняет пользовательские записи.
+
+Правила совместимости (зафиксировать в AGENTS.md §12):
+чужие файлы не трогаем — удаление/«перекачать битый» только для записей своего каталога;
+временные файлы LM Studio не удалять и не считать «битыми моделями OlliDesk»;
+маркеры `.partial`/`.partial.meta`/`<stem>.split.partial` переезжают внутрь папки модели,
+`get_file_status` в переходный период проверяет и корень; SHA256-сверка с HF — только
+для скачек OlliDesk, импортированные получают `size_ok`; дедуп импорт/каталог — по
+резолвнутому пути.
+
+Точки правки: `download_slm.py` (`_resolve_model_path`, `_detect_parts_from_local`,
+`get_local_size_mb`, `get_file_status`, `delete_model`, `download_model*`,
+`_partial_path_for_split`, `get_model_paths` — embed сейчас ищется плоским путём);
+`slm_models_dialog.py` (`_real_size_str`, `_update_models_dir_label`,
+`_on_change_models_dir`/`_move_models` — сейчас плоская проверка и перенос в корень
+цели ломает раскладку LM Studio: сделать layout-aware или запретить перенос во внешний
+каталог); `hf_dialog.py` (передавать `repo_id` в `get_file_status`); `wizard.py`.
+Риски: длинные пути Windows (publisher+repo+filename может упереться в 260 символов;
+рекомендовать короткий корень, проверить на windows-job фазы 8); имена файлов
+`lmstudio-community` не всегда совпадают с HF — не матчить жёстко по имени.
+Тесты: `tests/agents/test_model_paths.py`, `tests/agents/test_download_nested.py`,
+`tests/core/test_slm_models_io_v2.py`, `tests/ui/test_slm_import.py`.
+Приёмка: свежая скачка видна в LM Studio без действий; каталог LM Studio подключается,
+модели грузятся и бенчмаркаются; старый плоский каталог продолжает работать.
+
+### 4.10 Динамические кванты (UD) и советующие рекомендации — `[ ]`
+
+Инференс UD не требует изменений (стандартные GGML-типы per-tensor). Работа —
+в каталоге, метаданных, скоринге и UX рекомендаций. Философия: совет, не приказ;
+пользователь принимает решение по локальным цифрам.
+- [ ] `SLMModelInfo`: `quant_family: "standard"|"unsloth_dynamic"|"imatrix"`,
+`quant_label` («UD-Q4_K_XL»), `tool_dialect: "json"|"qwen3_xml"|"glm45"|"harmony"`,
+`tools_verified: bool`. Схема v2 — та же миграция, что 4.9.
+- [ ] `_DEFAULT_SLM_MODELS`: UD-варианты РЯДОМ со стандартными (не заменять):
+Qwen3-Coder-30B-A3B UD-Q4_K_XL, Qwen3-4B-Instruct-2507 UD-Q4_K_XL,
+GLM-4.5-Air UD-Q4_K_XL, gpt-oss-120b (для gpt-oss проверить нативный MXFP4 —
+повторное квантование уже 4-битных весов может ухудшить качество; решать по A/B).
+`size_mb` брать из HF `files_metadata`, не оценивать.
+- [ ] `hf_search.detect_tags`: тег `udQuant` по «ud-»/«dynamic»; `a4b`/`a22b`;
+эвристика диалекта по repo (glm → glm45, gpt-oss → harmony, qwen3 → qwen3_xml).
+- [ ] `SLMModelsDialog`: regex кванта сейчас не ловит IQ4_XS (показывает «?») и теряет
+префикс UD — обновить (`ud-`, `iq\d`); бейдж «UD» + tooltip в одну фразу.
+- [ ] `slm_selector._score_model`: небольшой бонус за `unsloth_dynamic`, только если
+fit проходит с запасом на увеличенный размер. Fit — жёсткий гейт, качество — мягкий
+бонус; стандартные кванты не штрафуются.
+- [ ] «Режим архитектора» — НЕ новый AgentMode: существующий `Role.ANALYST_PRO` +
+`quality_mode` в Orchestrator. Гигант грузится по требованию (12.2), LRU-вытеснение
+с предупреждением (11.2).
+UX советов:
+- [ ] Никогда не авто-переключать модель/квант; не авто-скачивать >5 ГБ без явного
+согласия + проверки места (`DiskFreePill`).
+- [ ] Кнопка «Попробовать» = фоновое скачивание → быстрый A/B (3 промпта 4.7.B +
+2 задачи Coding Bench) → карточка сравнения с локальными цифрами → «Оставить» /
+«Вернуться». Одно действие, обратимо.
+- [ ] Формулировки: «Совет», «На вашем железе: …», «Попробовать», 👍/👎 (4.7.E),
+snooze/dismiss на совет.
+- [ ] Конфиг: `recommendations.enabled`, `recommendations.auto_download=false`,
+`recommendations.show_quality_hints=true`.
+
+Честная проверка железа (до того, как советовать): 7B Q4_K_M не влезает в T1200
+(веса ≈4.7 ГБ + KV q8@8k ≈0.22 ГБ + буфер 0.35 ГБ ≈ 5.25 ГБ > usable ≈3.1 ГБ;
+арифметика из docstring `model_pool.py`). IQ4_XS ≈4.2 ГБ — тоже нет. Быстрый
+VRAM-лейн — 3B (≈1.93 ГБ, уверенно) или 4B UD (оптимизатор решает по факту, ctx урезать).
+7B — CPU-lane (~2–3 tok/s). Ориентиры (помечать «оценка» до замера): gpt-oss-120b
+активных ~5.1B → ~5–9 tok/s CPU; GLM-4.5-Air активных ~12B → ~2–4 tok/s CPU;
+70 ГБ модель — загрузка с NVMe десятки секунд, RAM-эвикция при двух гигантах
+(70+65 > доступных ~110 ГБ) — Governor обязателен. Первый A/B-кандидат —
+Qwen3-Coder-30B-A3B UD-Q4_K_XL vs Q4_K_M (те же активные ~3B → тот же класс скорости).
+Гиганты — «архитектор по требованию», не daily driver.
+Тесты: `tests/agents/test_quant_detection.py`, `tests/agents/test_selector_ud_bonus.py`,
+`tests/core/test_slm_models_io_v2.py` (общий с 4.9).
+При закрытии: AGENTS.md §4 (поля каталога), §12 (UD — мягкий бонус, fit — гейт).
+Фаза 5 — Мультимодальность: остатки
 
 ---
 
@@ -422,6 +609,8 @@ capabilities MCP проходят через `effective_policy`, audit log, `Eve
 - [ ] **Мягкое вытеснение (Graceful Eviction)**: Если `ModelPool` хочет загрузить новую
       модель, но нет места, не падать, а выгружать самую старую (LRU) с предупреждением в UI:
       "Модель X выгружена, чтобы освободить память для Y".
+      Используется ленивой загрузкой (12.2) и гигантами ANALYST_PRO (4.10): проверка RAM
+      перед загрузкой + предупреждение о вытеснении до старта, а не после OOM.
 - [ ] **Каскадный Fallback**: Если `AgentLoop` зацикливается (3 итерации с одинаковыми тулами),
       автоматически предложить пользователю: "Задача сложная. Переключиться на более мощную
       модель (DeepSeek-R1)?".
@@ -482,6 +671,63 @@ capabilities MCP проходят через `effective_policy`, audit log, `Eve
 
 ---
 
+## Фаза 12 — Сессии, режимы и ленивая загрузка
+
+### 12.1 Сквозные сессии и правая панель — `[ ]`
+Сейчас: `SessionManagerDialog` (9.6.4) — модалка, не панель; имён нет; переключение
+сессии не управляет проектом. Сессии без проекта используют `project_path="global"`.
+- [ ] `SessionStore`: колонки `title TEXT`, `last_mode TEXT` (миграция через
+`PRAGMA table_info` — паттерн уже есть). Авто-имя: первые ~48 символов первого
+user-запроса; переименование (F2/контекстное меню).
+- [ ] Правая панель (dock или второй виджет сплиттера): список с группами
+«Проект: X» / «Общие чаты», поиск, новая/переименовать/удалить/экспорт —
+переиспользовать логику диалога, не дублировать.
+- [ ] Семантика переключения: `project_path == "global"` → новый
+`MainWindow._close_project()` (стоп индексации, `vector_store=None`, дерево `None`,
+`chat_panel.set_project_root("")`, `reset_pipeline`, сброс RAG/map, дашборд);
+иначе `_do_open_project(path)` БЕЗ сброса истории + `load_history`.
+- [ ] Инвариант: режим — представление, сессия — контекст; смена Chat/Agent не создаёт
+новую сессию. Стык с 2.8: единый `ChatService.build_agent_context` при переключении.
+Тесты: `tests/state/test_session_titles.py`, `tests/ui/test_session_switch.py`, миграция.
+
+### 12.2 Отключить автозагрузку SLM (ленивая загрузка) — `[ ]`
+Сейчас autoload зашит в трёх местах: `ChatPanel._detect_backends_timer(100мс) →
+_detect_and_load_slm`; `set_project_root → QTimer(1500, _ensure_orchestrator)`;
+`reload_slm` сам планирует ensure. Плюс `auto_select_model=True` молча подменяет модель.
+- [ ] Новый флаг `slm.auto_load: bool = False` (в `_GLOBAL_ONLY_KEYS`).
+- [ ] Обусловить все три таймера; явная кнопка «⏻ Загрузить модель» + статус
+«не загружена» в дашборде.
+- [ ] Load-on-demand по роли при первом запросе (`_client_and_model` /
+`_ModelPoolLoadThread`), с проверкой RAM (стык с 11.2 Governor).
+- [ ] `auto_select_model` не перезаписывает `selected_model` без явного opt-in.
+
+Предусловие для 12.3: Chat не должен поднимать парк Agent.
+Тест: `tests/ui/test_no_autoload.py` — старт приложения без единого вызова `Llama()` (мок).
+
+### 12.3 Пресеты Chat/Agent и судьба Plan — `[ ]`
+4.7.G — про «добавить подсказки»; это противоположное направление. Нужен
+`ModeUiPreset`, применяемый в `_on_mode_changed`:
+- [ ] Chat: одна модель (`slm.chat_model_id`, путь мимо ModelPool); скрыты
+`PipelineSelectors` (dual принудительно off для Chat), `ProfilesSelector`,
+дерево/выбор проекта; web-search разрешён (уже так: `chat_auto_tools` +
+`confirm.web_search=false` — зафиксировать); чтение файлов разрешено.
+- [ ] Agent: всё скрытое в Chat — включено и видимо (парк, профили, проект).
+- [ ] Безопасность чтения ФС в глобальном Chat: `SandboxedPathResolver` без root уже
+пропускает любые пути — это не фича, а дыра. Явно: deny секретов (`is_denied_file`)
+сохраняется, запись исключена (modes), корень — cwd/домашний каталог; оформить через
+freedom-матрицу, а не снятием песочницы.
+- [ ] Plan — убрать из UI, оставить `AgentMode.PLAN` внутри. Смысловая нагрузка Plan
+(read-only whitelist + лимиты) покрывается `freedom_level="research"` + `tool_policies`
+профиля (write/git/shell уже excluded). Orchestrator триггерится по тексту вопроса,
+не по режиму — research не пострадает. Миграция: `ProjectSettings.mode="plan"` → agent;
+research-профиль → `agent_mode="agent"`.
+
+Координация с 4.7.G: подсказки показываются только там, где селекторы видимы (Agent).
+Тесты: `tests/ui/test_mode_presets.py`, `tests/ui/test_profiles.py` (миграция plan).
+Быстрый бэклог (мелочи)
+
+---
+
 ## Быстрый бэклог (мелочи)
 
 - [ ] **`uv.lock` рассинхронизирован с `pyproject.toml`**: объявлен
@@ -489,6 +735,8 @@ capabilities MCP проходят через `effective_policy`, audit log, `Eve
       `uv run` / `uv sync` молча переписывает лок, и правка попадает в случайный коммит.
       Перегенерировать один раз (`uv lock --upgrade-package llama-cpp-python`) и держать
       лок в коммитах. Причина — лок собран до добавления SLM-зависимости.
+      Перегенерировать один раз (`uv lock --upgrade-package llama-cpp-python`) и держать
+      При перегенерации проверить поддержку `tensor_buft_overrides` в wheel (4.8).
 - [ ] **`pyproject.toml` → `hatchling`** вместо `setuptools` (упростит сборку wheel,
       PEP 517).
 - [ ] **`.gitignore` игнорирует `Notes.md`/`Roadmap.md`/`Model.md` по имени** — файлы
@@ -513,64 +761,78 @@ capabilities MCP проходят через `effective_policy`, audit log, `Eve
 **Порядок сверху вниз — по соотношению «польза / риск регрессии» с учетом миссии
 автономности и адаптивности.**
 
-1. **4.7.J GBNF Grammars для Tool-calls** (1–2 дня) — Серебряная пуля. Устраняет 90%
-   ошибок парсинга JSON, экономит итерации и контекст. Агент становится предсказуемым.
-2. **11.3 Статический анализ (AST, radon) & Git Intelligence** (2–3 дня) — Дает модели
-   детерминированную выжимку о коде. Устраняет главную проблему трассировки: нехватку
-   достоверных данных.
-3. **11.7 Prompt Caching & Adaptive Tokens** (1–2 дня) — Снижает TTFT в разы (с 5с до
-   0.5с) за счет стабильного префикса. Адаптивный `max_tokens` избавляет от обрезанных ответов.
-4. **11.1 Interactive Clarification & Active Retrieval** (1–2 дня) — Уточняющие вопросы
-   до старта и поиск доказательств после верификации. Резко снижает галлюцинации.
-5. **11.2 Dynamic Resource Governor & Progressive Timeout** (1–2 дня) — Внедрение
-   Partial Result, кнопки «Продолжить» и «Стоп-крана». Делает поведение предсказуемым
-   и удобным для пользователя.
-6. **4.7.B Benchmark-прогоны** (1 день + прогон) — фундамент для всей рекомендательной
-   системы. Нужно понять реальные лимиты 7B/14B/32B на разном железе.
-7. **4.7.E Hardware-Aware Task Classifier & Recommender** (1-1.5 дня) — создание ядра
-   рекомендательной системы на основе бенчмарков и Governor.
-8. **4.7.I Intent Router (Fast-Path)** (0.5 дня) — мгновенные ответы на «Да/Нет/Спасибо»
-   без вызова модели. Колоссальный прирост отзывчивости.
-9. **2.8 Миграция `ChatService` в `_do_chat/_do_agent`** (0.5–1 день) — убирает ~30
-   строк дублирования, упрощает тесты. Риск средний, но тесты уже готовы.
-10. **4.7.G Адаптивный UI и рекомендации** (1.5–2 дня) — Model Recommendation Wizard,
-    визуальные подсказки, fast-path router. Делает OlliDesk "умным" с первого запуска.
-11. **4.7.H Dynamic Ollama Modelfile** (1 день) — генерация `Modelfile` под железо для
-    максимальной скорости Ollama на Windows (правильные `num_gpu`, `use_mmap`, `num_batch`).
-12. **11.6 True Air-Gapped Mode** (0.5 дня) — критически важно для миссии (работа в
-    закрытых сетях, защита от случайных утечек).
-13. **4.6.B `op_type` в `AgentLoop`** (0.5 дня) — temperature 0.35 для синтеза, 0.0 для
-    tool_calls. Эффект заметен в research/coding, риск минимальный.
-14. **4.6.C `model_digest`** (0.5 дня) — предотвращает ложный «tools supported» после
-    обновления модели через `ollama pull`.
-15. **11.5 Инструменты для просвещения** (`analyze_table`, `translate_text`, Local Wiki)
-    (2–3 дня) — расширяет миссию OlliDesk за пределы IT.
-16. **11.4 Проактивность (Background Agent)** (2 дня) — фоновый аудит проекта, умные
-    уведомления. Требует аккуратной работы с процессами (11.2, 2.3).
-17. **9.5.1 «Копировать» в код-блоке** (0.5 дня) — маленькая UX-победа, легко.
-18. **9.5.4 счётчик на «▼ Вниз»** (0.5 дня) — маленькая UX-победа, легко.
-19. **Быстрый бэклог — `uv.lock`, `pyright`, `.gitignore`, `.idea/`** (0.5 дня на всё) —
-    убирает ежедневный шум в коммитах.
-20. **4.5 Расширение каталога (DeepSeek-R1, Q8_0, 7B/14B)** (1–2 дня + прогоны) —
-    обновление `_DEFAULT_SLM_MODELS` и `slm_models.yaml`.
-21. **2.3 Процессы вместо потоков** (3–5 дней) — устраняет залипание GUI при индексации
-    больших проектов и убийстве LSP. Требует тестов `test_indexing_process.py`.
-22. **8 Релизный пайплайн + PyInstaller + README** (2–3 дня) — без этого «готовая сборка»
-    не воспроизводится.
-23. **9.8 `DwmSetWindowAttribute` + авто-детект темы ОС** (0.5–1 день) — UX-полировка.
-24. **5 Vision через Ollama** (2–3 дня) — `agents/vision_client.py` + `read_attached_file`
-    для картинок + `ask_first` политика. На 4 ГБ VRAM — медленно (20–60 с).
-25. **7 Plugin API** (1–2 недели) — после MCP-экосистемы и обратной связи.
-26. **2.4 `QCommandLine`** — отложено (Windows-only, CLI пока не нужен).
-27. **9.7 Аудио-плеер** (0.5 дня) — редко нужно, но приятно.
-28. **5 DJVU** (1 день) — редко нужно.
-29. **9.8 Сплит «чат + редактор»** — отложено (большой UX-риск).
+4.9 Хранилище LM Studio (1.5–2.5 дня) — общий каталог, миграция, импорт; до 4.8/4.10.
+0.3 Tool-calls Qwen3 MoE + диалекты (1–2 дня, включает 4.7.J GBNF) — P0: без вызова
+инструментов MoE-направление бессмысленно. GBNF — только json-диалект.
+12.2 Ленивая загрузка SLM (0.5 дня) — отключить автозагрузку, явный контроль памяти.
+0.2 Пробелы при стриминге SLM (0.5–1 день) — P0: нечитаемый вывод блокирует всё.
+12.1 Сквозные сессии (2–3 дня) — правая панель, имена, переключение проект/global.
+12.3 Пресеты Chat/Agent, Plan убрать из UI (1–2 дня) — упрощение UX после сессий.
+11.3 Статический анализ (AST, radon) & Git Intelligence (2–3 дня) — Дает модели
+детерминированную выжимку о коде. Устраняет главную проблему трассировки: нехватку
+достоверных данных.
+11.7 Prompt Caching & Adaptive Tokens (1–2 дня) — Снижает TTFT в разы (с 5с до
+0.5с) за счет стабильного префикса. Адаптивный `max_tokens` избавляет от обрезанных ответов.
+11.1 Interactive Clarification & Active Retrieval (1–2 дня) — Уточняющие вопросы
+до старта и поиск доказательств после верификации. Резко снижает галлюцинации.
+11.2 Dynamic Resource Governor & Progressive Timeout (1–2 дня) — Внедрение
+Partial Result, кнопки «Продолжить» и «Стоп-крана». Делает поведение предсказуемым
+и удобным для пользователя.
+4.7.B Benchmark-прогоны (1 день + прогоны) — фундамент цифр для рекомендаций;
++ A/B UD-квантов и MoE hybrid (4.8/4.10).
+4.8 MoE Hybrid (2–4 дня + прогоны) — VRAM attention + RAM experts; после 0.3/4.9/4.7.B.
+4.10 UD-кванты и советующие рекомендации (1.5–2 дня) — после 0.3/4.9; A/B по 4.7.B.
+4.7.E Hardware-Aware Task Classifier & Recommender (1-1.5 дня) — создание ядра
+рекомендательной системы на основе бенчмарков и Governor.
+4.7.I Intent Router (Fast-Path) (0.5 дня) — мгновенные ответы на «Да/Нет/Спасибо»
+без вызова модели. Колоссальный прирост отзывчивости.
+2.8 Миграция `ChatService` в `_do_chat/_do_agent` (0.5–1 день) — убирает ~30
+строк дублирования, упрощает тесты. Риск средний, но тесты уже готовы.
+4.7.G Адаптивный UI и рекомендации (1.5–2 дня) — Model Recommendation Wizard,
+визуальные подсказки, fast-path router. Делает OlliDesk "умным" с первого запуска.
+4.7.H Dynamic Ollama Modelfile (1 день) — генерация `Modelfile` под железо для
+максимальной скорости Ollama на Windows (правильные `num_gpu`, `use_mmap`, `num_batch`).
+11.6 True Air-Gapped Mode (0.5 дня) — критически важно для миссии (работа в
+закрытых сетях, защита от случайных утечек).
+4.6.B `op_type` в `AgentLoop` (0.5 дня) — temperature 0.35 для синтеза, 0.0 для
+tool_calls. Эффект заметен в research/coding, риск минимальный.
+4.6.C `model_digest` (0.5 дня) — предотвращает ложный «tools supported» после
+обновления модели через `ollama pull`.
+11.5 Инструменты для просвещения (`analyze_table`, `translate_text`, Local Wiki)
+(2–3 дня) — расширяет миссию OlliDesk за пределы IT.
+11.4 Проактивность (Background Agent) (2 дня) — фоновый аудит проекта, умные
+уведомления. Требует аккуратной работы с процессами (11.2, 2.3).
+9.5.1 «Копировать» в код-блоке (0.5 дня) — маленькая UX-победа, легко.
+9.5.4 счётчик на «▼ Вниз» (0.5 дня) — маленькая UX-победа, легко.
+Быстрый бэклог — `uv.lock`, `pyright`, `.gitignore`, `.idea/` (0.5 дня на всё) —
+убирает ежедневный шум в коммитах.
+4.5 Расширение каталога (DeepSeek-R1, Q8_0, 7B/14B) (1–2 дня + прогоны) —
+обновление `_DEFAULT_SLM_MODELS` и `slm_models.yaml`.
+2.3 Процессы вместо потоков (3–5 дней) — устраняет залипание GUI при индексации
+больших проектов и убийстве LSP. Требует тестов `test_indexing_process.py`.
+8 Релизный пайплайн + PyInstaller + README (2–3 дня) — без этого «готовая сборка»
+не воспроизводится.
+9.8 `DwmSetWindowAttribute` + авто-детект темы ОС (0.5–1 день) — UX-полировка.
+5 Vision через Ollama (2–3 дня) — `agents/vision_client.py` + `read_attached_file`
+для картинок + `ask_first` политика. На 4 ГБ VRAM — медленно (20–60 с).
+7 Plugin API (1–2 недели) — после MCP-экосистемы и обратной связи.
+2.4 `QCommandLine` — отложено (Windows-only, CLI пока не нужен).
+9.7 Аудио-плеер (0.5 дня) — редко нужно, но приятно.
+5 DJVU (1 день) — редко нужно.
+9.8 Сплит «чат + редактор» — отложено (большой UX-риск).
 
 **Что не делать:**
 - LoRA-адаптеры, Self-RAG, дообучение, Multi-Agent (4.7.F) — отклонено.
 - Внешние провайдеры LLM (OpenAI) — архитектурно все модели локальные.
 - Генерация изображений (SD/ComfyUI) — вне объёма OlliDesk.
 - Переписывание UI на SolidJS/TS, PWA, multi-server — не наш путь.
+- Форсировать UD-кванты, удалять стандартные кванты из каталога, авто-скачивать
+  гиганты и обещать качество без локального замера (4.10) — только совет + A/B.
+- Вводить «режим архитектора» как новый AgentMode — использовать ANALYST_PRO (4.10).
+- Применять GBNF к нативным XML/harmony-диалектам (0.3/4.7.J).
+- Копировать патч Google без адаптации сигнатур/полей (4.8); fallback «просто убрать
+  overrides» при n_gpu_layers=-1 — OOM.
+- Автоперенос файлов во внешний каталог LM Studio и авто-cleanup чужих файлов (4.9).
 
 ---
 
