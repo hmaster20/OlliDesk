@@ -26,7 +26,7 @@ RAG-поиск по проекту, вызов инструментов, вст�
 
 ```bash
 # Разовая установка (создаёт .venv, ставит пакет + dev-зависимости,
-# скачивает Monaco и SLM)
+# скачивает Monaco, Mermaid и SLM)
 make setup
 
 # Запуск
@@ -35,21 +35,23 @@ python main.py
 # Проверки
 make lint          # ruff check .
 make test          # pytest tests/ -q --tb=short
-make check         # lint + test
-mypy .             # CI также гоняет mypy (строгий режим)
+make check         # check-fast (ruff F,E9 + compileall) + lint + test
+make typecheck     # mypy core agents fs state tools (в CI — неблокирующая job)
 ```
 
 Полезно:
 
 ```bash
 python -m ui.web_editor.download_monaco   # скачать Monaco в ui/web_editor/vendor
+python -m ui.web_editor.download_mermaid  # скачать mermaid.min.js в ui/web_editor/vendor
 python -m agents.download_slm             # скачать GGUF-модель в ~/.ollidesk/models
 uv sync                                              # пересобрать окружение из uv.lock
 uv run ruff check --fix .                           # авто-фикс линтера
 uv run pytest tests/core -q                         # точечный прогон тестов
 ```
 
-Сборка standalone: `pyinstaller --clean ollidesk.spec` или `build.bat`.
+Сборка standalone: `make download-monaco download-mermaid`, затем `pyinstaller --clean ollidesk.spec`.
+`build.bat` пока вызывает отсутствующий `scripts/download_monaco.py` — использовать только после правки.
 
 ---
 
@@ -60,10 +62,11 @@ OlliDesk/
 ├── main.py                  # Точка входа: телеметрия, Qt-логгер, excepthook → core.app.main()
 ├── pyproject.toml           # Метаданные, зависимости, конфиги ruff/mypy/pytest
 ├── uv.lock                  # Фиксация зависимостей
-├── Makefile                 # setup / install / lint / test / check / clean
-├── build.bat                # Windows-сборка PyInstaller
+├── Makefile                 # setup / install / download-* / lint / test / check / typecheck / clean
+├── build.bat                # Windows-сборка PyInstaller (сейчас ссылается на отсутствующий scripts/download_monaco.py)
 ├── ollidesk.spec            # Конфигурация PyInstaller
 ├── cliff.toml               # Конфигурация git-cliff (генерация CHANGELOG)
+├── README.md                # Краткое описание (частично устарело: Ollama-first, Python 3.11)
 │
 ├── core/                    # Инфраструктура: конфиг, логирование, промпты, роли, бюджет, безопасность
 │   ├── services/            # Application Services (без Qt): chat/tool/project/model/memory
@@ -85,12 +88,12 @@ OlliDesk/
 │   ├── search_providers.py  # SearXNG / OpenSERP / Yandex / Ollama / DDG
 │   ├── benchmark.py         # Замеры TTFT/tok/s/load
 │   ├── lsp_bridge.py        # LSP-мост (definition, references, diagnostics)
-│   └── ... (base, ollama_client, local_llm_client, model_router, model_pool, orchestrator, agent_loop, investigation, hypotheses, evidence, diagram, critic, verifier, history_compactor, tool_registry, tool_call_parser, tool_grammar, context_loader, slm_optimizer, slm_selector, gguf_reader, hardware_profile, rule_based_fallback, download_slm, gpu_utils)
+│   └── ... (base, protocols, ollama_client, local_llm_client, model_router, model_pool, orchestrator, agent_loop, investigation, hypotheses, evidence, diagram, critic, verifier, history_compactor, tool_registry, tool_call_parser, tool_grammar, context_loader, slm_optimizer, slm_selector, gguf_reader, hardware_profile, rule_based_fallback, download_slm, gpu_utils)
 ├── tools/                   # Инструменты (@tool), декларативный список tools/registry.py
 │   ├── test_ops.py          # run_tests (pytest/unittest/dotnet/go/npm)
 │   ├── browser_ops.py       # browser_open/snapshot/click/fill/close
 │   ├── mcp_ops.py           # MCPManager + register_mcp_tools
-│   └── plugins/             # [план 7] Plugin API (после ToolSpec v2 + Policy Engine) — отложено
+│   └── plugins/             # [план 7] каталог НЕ создан; Plugin API отложен (см. Фазу 7 плана)
 ├── fs/                      # Индексация проекта + векторное хранилище ChromaDB (RAG)
 │   ├── bm25.py              # Okapi BM25 (без внешних зависимостей)
 │   ├── reranker.py          # CrossEncoderReranker (sentence-transformers)
@@ -108,7 +111,7 @@ OlliDesk/
 │   ├── chat/                # Панель чата (panel), миксины (backends/research/ollama_models), потоки, сообщения
 │   ├── dialogs/             # Мастер настройки, настройки, модели, SLM, HF, сессии, промпты,
 │   │                        # permissions_dashboard, memory_dialog, benchmark, export_chat,
-│   │                        # document_preview, profile_editor, agent_settings
+│   │                        # document_preview, profile_editor, agent_settings, verification_report_dialog
 │   ├── state/               # AsyncResource[T] (guard idle/loading/ready/refreshing/error)
 │   ├── widgets/             # AutoScrollArea, StatusDashboard, PipelineSelectors, ProfilesSelector,
 │   │                        # CommandCompleter, CommandPalette, CollapsedPlaceholder,
@@ -121,12 +124,17 @@ OlliDesk/
 │   ├── command_registry.py  # CommandRegistry + PaletteCommand
 │   ├── theme.py             # Дизайн-система (токены + QSS)
 │   ├── mermaid_view.py      # DiagramView (ASCII ↔ Mermaid)
-│   └── web_editor/          # Monaco (QWebEngineView) + QWebChannel-мост
+│   └── web_editor/          # Monaco (QWebEngineView) + QWebChannel-мост; editor.html/editor.js,
+│                            # download_monaco.py, download_mermaid.py, mermaid_view.html
+├── scripts/                 # run_coding_bench.py — CLI Coding Bench
 ├── tests/                   # pytest: tests/{core,fs,agents,state,tools,ui,bench}
 ├── docs/                    # Документация (см. §10)
-├── .ollidesk/               # Локальная конфигурация OlliDesk для ЭТОГО проекта (tracked)
-└── .github/workflows/ci.yml # CI: ruff → mypy → pytest → codecov
+├── .ollidesk/               # config.yaml, config.backup.yaml, rules.md (tracked)
+└── .github/workflows/       # ci.yml (fast-check → test, mypy неблокирующий) + ci_25.10.2026.yml
+                             # (устаревший дубль с блокирующим mypy); хвост ci.yml повреждён (ветка mypy)
 ```
+
+В корне также есть `icon.ico`, `.gitignore`, `.indexignore`, `.ollideskignore`, `.opencodeignore`.
 
 Файлы пользователя, которые **не** в репозитории, но важны:
 
@@ -193,9 +201,12 @@ OlliDesk/
               └─────────────┘
 ```
 
-Правило: **`core` не знает ни о ком**, кроме себя. `agents`/`fs`/`state` знают только `core`.
-`tools` знает `core` + `agents.tool_registry`. `ui` знает всё. Импорты **абсолютные**
-(`from core.app import main`), не относительные.
+Правило: **`core` (кроме точек композиции) не знает ни о ком**, кроме себя. Исключения:
+`core/app.py` импортирует `ui`, `core/chat_export.py` — `agents.ollama_client`, а
+`core/services/*` — слой композиции и импортирует `agents`/`fs`/`tools`.
+`agents`/`fs`/`state` знают в основном `core`; `agents/{diagram,orchestrator,verifier}`
+дополнительно импортируют `fs.intel`. `tools` знает `core` + `agents.tool_registry`.
+`ui` знает всё. Импорты **абсолютные** (`from core.app import main`), не относительные.
 
 **EventBus** (`core/event_bus.py`, `[2.5]` реализован) — plain-Python синглтон,
 thread-safe. `agents`/`fs`/`ui` эмитят события (`tool.*`, `rag.search.*`, `llm.*`,
@@ -236,9 +247,9 @@ profile → session → config → decorator**. `explain_policy` — пошаг�
 |---|---|---|
 | `core/app.py` | Bootstrap приложения | `OlliDeskApp`, `main()`; применяет тему, открывает `SetupWizard` при отсутствии конфига; ставит `QTranslator("qtbase_ru")` из `QLibraryInfo.TranslationsPath` — русские
 стандартные диалоги Qt (QFileDialog, кнопки QMessageBox) |
-| `core/config.py` | Конфигурация (PyYAML + pydantic) | `AppConfig`, `ModelConfig`, `SLMConfig`, `SLMModelInfo`, `ConfirmSettings`, `BackendSettings`, `RerankSettings`, `EmbedModels`, `BrowserConfig`, `SearchConfig`, `MCPConfig`, `MCPServerConfig`, `MemoryConfig`, `ProfileConfig`, `ConfigLoader`, глобальный `config_loader`; енамы `ModelRole`, `ToolPolicy`, `AgentMode`. `DEFAULT_INDEX_EXTENSIONS` (широкий список: C#/Java/Go/…, `~/.ollidesk/config.yaml`), `ConfigLoader._migrate_config` поднимает `schema_version` v1 → v2 и расширяет устаревший дефолтный `index_extensions` (пользовательский список не трогает). `AppConfig.chat_auto_tools: list[str]` — инструменты, выполняемые в CHAT без подтверждения (переопределяется проектным `.ollidesk/config.yaml`). С 9.3.3 `slm.available_models` загружается из `slm_models.yaml`, а `ConfigLoader._save_yaml` не пишет его в `config.yaml`. Новые поля: `soft_budget_time_s`/`soft_budget_tokens`/`soft_budget_iterations` (2.10), `browser: BrowserConfig` (2.11), `search: SearchConfig` (2.13), `mcp: MCPConfig` (7), `memory: MemoryConfig` (4.3), `allow_arbitrary_shell: bool` (0.1.1), `hf_token: str` (9.3.1), `session_overrides: dict[str, ToolPolicy]` (2.6/2.7), `active_profile: str` + `profiles: list[ProfileConfig]` (9.4/9.12), `show_project_tree`, `show_pipeline_selectors`, `open_modified_as_diff`, `index_documents`, `max_document_size_mb`, `document_ocr` |
+| `core/config.py` | Конфигурация (PyYAML + pydantic) | `AppConfig`, `ModelConfig`, `SLMConfig`, `SLMModelInfo`, `ConfirmSettings`, `BackendSettings`, `RerankSettings`, `EmbedModels`, `BrowserConfig`, `SearchConfig`, `MCPConfig`, `MCPServerConfig`, `MemoryConfig`, `ProfileConfig`, `ConfigLoader`, глобальный `config_loader`; енамы `ModelRole`, `ToolPolicy`, `AgentMode`. `DEFAULT_INDEX_EXTENSIONS` (широкий список: C#/Java/Go/…, `~/.ollidesk/config.yaml`), `ConfigLoader._migrate_config` приводит любой не-v2 конфиг (в том числе без `schema_version`) к v2 и расширяет устаревший дефолтный `index_extensions` (пользовательский список не трогает). `AppConfig.chat_auto_tools: list[str]` — инструменты, выполняемые в CHAT без подтверждения (переопределяется проектным `.ollidesk/config.yaml`). С 9.3.3 `slm.available_models` загружается из `slm_models.yaml`, а `ConfigLoader._save_yaml` не пишет его в `config.yaml`. Новые поля: `soft_budget_time_s`/`soft_budget_tokens`/`soft_budget_iterations` (2.10), `browser: BrowserConfig` (2.11), `search: SearchConfig` (2.13), `mcp: MCPConfig` (7), `memory: MemoryConfig` (4.3), `allow_arbitrary_shell: bool` (0.1.1), `hf_token: str` (9.3.1), `session_overrides: dict[str, ToolPolicy]` (2.6/2.7), `active_profile: str` + `profiles: list[ProfileConfig]` (9.4/9.12), `show_project_tree`, `show_pipeline_selectors`, `open_modified_as_diff`, `index_documents`, `max_document_size_mb`, `document_ocr` |
 | `core/config_v3.py` | Схема конфига v3 | `ConfigV3`, `SecurityCfg`, `ModelsCfg` (`planner`/`analyst`/`analyst_pro`), `ContextCfg` (`policy=dynamic`), `AgentCfg` (`default_flow=linear`, `deep_mode`), `ProjectIntelligenceCfg`, `ToolsPolicyCfg` |
-| `core/config_migrate.py` | Миграция конфига v2 → v3 | `migrate()`, `migrate_file()`; backup `config.yaml.v2.bak`; для CPU-analyst жёстко ограничивает `n_ctx` (8192), раскладывает planner/analyst по `device`/`n_gpu_layers` |
+| `core/config_migrate.py` | Миграция конфига v2 → v3 | `migrate()`, `migrate_file()`; backup `config.yaml.v2.bak`; жёсткий cap `n_ctx=8192` для CPU-analyst остаётся **только в миграторе** (в рантайм-оптимизаторе `slm_optimizer.optimize` его нет — см. подводный камень 16), раскладывает planner/analyst по `device`/`n_gpu_layers` |
 | `core/budget.py` | Единая точка расчёта контекстного бюджета | `OpType`, `OUTPUT_RESERVE`, `SAFETY_TOKENS`, `ARCH_SHARES`, `ApproxCounter`, `BudgetPlan`, `plan_budget()`, `trim_to_tokens()` |
 | `core/context_budget.py` | Оценка токенов и бюджет контекста под окно модели | `estimate_tokens`, `resolve_num_ctx`, `attached_char_budget`, `system_prompt_char_budget`, `rag_char_budget`, `hot_window_tokens(num_ctx)` (4.2), `warm_layer_tokens(num_ctx)`, `cold_tokens`, `compactor_threshold(num_ctx)`, `KNOWN_NUM_CTX`, `READ_CHUNK_CHARS`, `MAX_READ_FILE_CHUNK_CHARS` |
 | `core/security.py` | Локальность и защита от утечек | `NetworkMode`, `SecurityPolicy` (`allow_arbitrary_shell: bool = False` — dangerous mode для shell, 0.1.1), `OUTBOUND_ALLOWLIST`, `assert_outbound_allowed()`, `redact_query()` (использует `core.redaction`), `is_neutral_query()`; hygiene для `web_search` |
@@ -247,7 +258,7 @@ profile → session → config → decorator**. `explain_policy` — пошаг�
 | `core/sandbox.py` | Единый резолвер путей | `SandboxedPathResolver(root).resolve(path, allow_sensitive=False) -> Path | None`; `_DENIED_PARTS` (`.git`, `.ollidesk`); `_DENIED_FILE_NAMES` (`.env`, `.netrc`, `id_rsa*`, `secrets.yaml`, …); `_DENIED_FILE_PATTERNS` (`*.pem`, `*.key`, `*.p12`, `*.ppk`, `*.kdbx`, `id_rsa(\..+)?`). `allow_sensitive=True` — для `write_file`/`apply_patch`; `is_denied_file(name)` |
 | `core/logger.py` | Логирование | `setup_logger(dir, level)` — sink в stderr + rotating-файл; `_SafeStream` — защита от сломанного stderr на Windows (cp1251/nul); `_redact_filter` — вырезает секреты из message для всех sink'ов (0.1.2); `_event_bus_sink` — для `level >= INFO` эмитит `EventBus.event_emitted("log", {level, message, source, timestamp})` (2.5) |
 | `core/event_bus.py` | **2.5** Шина событий | `EventBus` — синглтон с `emit(kind, payload)`, `subscribe(kind, cb) -> Unsubscribe`, `clear()`, `subscriber_count()`. Монотонный `_seq` (`itertools.count()`) добавляется в payload как `_seq`. `emit()` не держит `lock` во время вызова подписчиков. Module-level `emit_event()`, `subscribe()`. Plain-Python (без Qt) — `fs/` и `agents/` не тянут PySide6 |
-| `core/events.py` | **2.5** Схемы событий | `EventKind` (StrEnum): `rag.search.*`, `llm.request.sent/first_token/generation.done`, `tool.started/finished/error`, `phase.changed`, `index.started/progress/finished`, `slm.loading/loaded/failed`, `budget.warning/exceeded`, `agent.finished`, `memory.recalled/remembered`, `policy.override`, `mcp.*`, `browser.action`, `search.provider.used/chain.exhausted`, `inbox.enqueued/delivered/failed`, `hf.search.*`, `git.branch.changed/commit.created`, `permissions.overridden/reset`, `media.extracted/error`, `orchestrator.event`, `log`. TypedDict-контракты для каждого payload. `args_hash(args) -> str` (sha256[:16]) |
+| `core/events.py` | **2.5** Схемы событий | `EventKind` (StrEnum): `rag.search.*`, `llm.request.sent`, `llm.first_token`, `llm.generation.done`, `tool.started`, `tool.finished`, `tool.error`, `phase.changed`, `index.started`, `index.progress`, `index.finished`, `slm.loading`, `slm.loaded`, `slm.failed`, `budget.warning`, `budget.exceeded`, `agent.finished`, `memory.recalled`, `memory.remembered`, `policy.override`, `mcp.*`, `browser.action`, `search.provider.used`, `search.chain.exhausted`, `inbox.enqueued`, `inbox.delivered`, `inbox.failed`, `hf.search.*`, `git.branch.changed`, `git.commit.created`, `permissions.overridden`, `permissions.reset`, `media.extracted`, `media.error`, `orchestrator.event`, `log`. TypedDict-контракты для каждого payload. `args_hash(args) -> str` (sha256[:16]) |
 | `core/policy.py` | **2.7** Policy Engine | `EffectivePolicy`, `PolicyStep`, `effective_policy(tool_spec, profile, security, config, session_overrides, current_mode) -> EffectivePolicy`. Приоритет: secrets → security → mode → freedom → profile → session → config → decorator. `_FREEDOM_MATRIX` (`safe`/`research`/`development`/`open` × capabilities). `explain_policy(...) -> (EffectivePolicy, list[PolicyStep])` — пошаговое объяснение для Permissions Dashboard |
 | `core/slm_models_io.py` | **9.3.3** Каталог моделей в YAML | `load_slm_models(path=None) -> list[SLMModelInfo] | None`, `save_slm_models(models, path=None)` (атомарно через `.tmp`+`replace`), `merge_with_defaults(loaded, defaults)`, `ensure_slm_models_file(defaults, path=None) -> list[SLMModelInfo]`. `SCHEMA_VERSION = 1`, `FILENAME = "slm_models.yaml"` |
 | `core/mcp_client.py` | **7** MCP-клиент | `MCPClient` (JSON-RPC 2.0 over stdio), `MCPToolInfo`, `MCPToolResult`, `MCPError`; `CLIENT_PROTOCOL_VERSION = "2024-11-05"`; таймауты `INIT_TIMEOUT=30s`, `CALL_TIMEOUT=120s`, `STOP_TIMEOUT=5s`; `start()`, `list_tools()`, `call_tool()`, `stop()` |
@@ -274,6 +285,7 @@ profile → session → config → decorator**. `explain_policy` — пошаг�
 | Модуль | Назначение |
 |---|---|
 | `agents/base.py` | `LLMBackend` — `runtime_checkable` Protocol: `chat()`, `cancel_request()`, `is_cancelled`, `reset_cancel()`, `embed()`, async context manager |
+| `agents/protocols.py` | Минимальные Protocol-контракты для полей `AgentContext`: `VectorStoreLike`, `SearchCacheLike`, `AttachedFilesLike`, `MemoryServiceLike`, `ChunkLike`, `SearchResultLike`, `ReflectionLike`, `RecallResultLike` — `agents` не импортирует `fs`/`tools`/`core.services` ради типов |
 | `agents/ollama_client.py` | Wire-типы (`ChatMessage`, `ChatChunk`, `ToolCall`, `ChatOptions`, `ToolSchema`) + `MessagePart` (`TextPart`/`ReasoningPart`/`ToolCallPart`/`ToolResultPart`, discriminated union по `kind`) + асинхронный HTTP/stream-клиент Ollama. `content`/`.reasoning_content`/`.tool_calls` — read-only `@property`, собираемые из `parts`; `model_validator(mode="before")` конвертирует старый стиль в `parts`. `_chunks_from_ollama_message` разбирает `message` на `ChatChunk` (reasoning → text → tool_call). Поддерживает `event_type="start"/"delta"/"tool_call"/"end"` |
 | `agents/local_llm_client.py` | Клиент llama.cpp (GGUF): блокирующий инференс обёрнут в `asyncio`. **Стриминг по токенам реализован**: `_generate` эмитит `ChatChunk(part=TextPart, event_type="delta")` на каждый токен, `event_type="start"`/`"end"` по границам; tool_calls — `ChatChunk(part=ToolCallPart(calls=[...]), event_type="tool_call")`. `_convert_messages` подаёт `reasoning_content` обратно модели в `<thought>…</thought>`. `generate()`, `count_tokens()`, `last_stats` (включая `cache_reads`/`cache_writes` из `self.llm.n_tokens` до/после). `_DEFAULT_TEMPERATURE = 0.0`, `_TEMPERATURE_BY_OP`, `_LANGUAGE_INSTRUCTION`/`_FORMAT_INSTRUCTION` в начале системного сообщения |
 | `agents/model_router.py` | Выбор бэкенда по приоритету из конфига с fallback: rule-based в конце. Учитывает whitelist `backends.enabled`, порядок `backends.priority`, `embed_backend`; отдаёт `num_ctx` активного клиента |
@@ -292,9 +304,9 @@ profile → session → config → decorator**. `explain_policy` — пошаг�
 | `agents/tool_grammar.py` | `parse_tool_call()`, `looks_like_ascii_junk()`, `should_fallback()` |
 | `agents/context_loader.py` | Загрузка `AGENTS.md`: `<project>/AGENTS.md` → `<project>/.ollidesk/AGENTS.md` → `~/.ollidesk/AGENTS.md` |
 | `agents/slm_optimizer.py` | `OptimizedParams`, `optimize(..., n_ctx_hint=...)`: VRAM-first, fallback VRAM+RAM, `budget_by_ram`, `kv_cache_type`, `flash_attn`, CPU-only без жёсткого cap 8192 (берётся `min(n_ctx_hint, budget_by_ram)`) |
-| `agents/slm_selector.py` | `select_best_model()`, `select_pair()`, `select_park(profile_park_roles, hw) -> dict[Role, SLMModelInfo]`, `select_coder(profile_coder_models)`. Явный выбор planner/analyst/coder из конфига; guard против одинаковой модели на две роли; автовыбор по тегам |
+| `agents/slm_selector.py` | `select_best_model()`, `select_pair()`, `select_pair_park(hw=None)`, `select_park(profile_park_roles, hw) -> dict[Role, SLMModelInfo]`, `select_coder(profile_coder_models)`. Явный выбор planner/analyst/coder из конфига; guard против одинаковой модели на две роли; автовыбор по тегам |
 | `agents/gguf_reader.py` | `read_gguf_meta()`: чтение метаданных GGUF напрямую; `GGUFMeta`, `kv_bytes_per_token_fp16/q8` |
-| `agents/hardware_profile.py` | `HardwareProfile`, `CPUInfo`, `GPUInfo`, `RAMInfo`; `usable_vram_mb`, `threads_for_llm` |
+| `agents/hardware_profile.py` | `HardwareProfile`, `CPUInfo`, `GPUInfo`, `RAMInfo`; `get_hardware_profile()`; свойства `usable_vram_mb` (`GPUInfo`), `threads_for_llm` (`CPUInfo`), `best_gpu` (`HardwareProfile`) |
 | `agents/lsp_bridge.py` | LSP-мост: JSON-RPC 2.0 over stdio, `definition()`/`references()`, `diagnostics()`/`diagnostics_async()`, `_get_default()` (синглтон), `ensure_installed()`, `stop_all()`; `_language_for_path` — маппинг расширений (`.py`→python, `.cs`→csharp, `.rb`→ruby, `.go`→go, `.tf`→terraform). **10.8**: `diagnostics` вызывается из `write_file`/`apply_patch` |
 | `agents/rule_based_fallback.py` | Ответы без LLM (регулярки: погода, время, дата) |
 | `agents/download_slm.py` | Скачивание/удаление GGUF с HF, обработка split-GGUF. Локальные проверки не ходят в сеть |
@@ -317,14 +329,16 @@ profile → session → config → decorator**. `explain_policy` — пошаг�
 
 Метрики `LocalLLMClient`: `load_ms`, `last_stats` (`prompt_chars`, `tokens`, `gen_ms`,
 `ttft_ms`, `tokens_per_sec`, `cancelled`, `cache_reads`, `cache_writes`) — в лог
-пишется строка на каждый запрос, `cache_*` попадают в `StatusDashboard.set_cache`.
+пишется строка на каждый запрос, `cache_*` попадают в `StatusDashboard.set_perf` (вместе с `tok/s`).
 
 ### `tools/` — инструменты для модели
 
 Каждая функция помечена `@tool(...)`; декоратор **только ставит метаданные**
 (`func._tool_meta`). `tools/registry.py::ALL_TOOLS` — **декларативный список и фактическая
-точка регистрации**: `_build_registry` обходит его и регистрирует всё, кроме
-`read_attached_file` (только при наличии прикреплённых файлов).
+точка регистрации**: `_build_registry` обходит его; `ChatPanel` дополнительно фильтрует
+`read_attached_file` по наличию вложений (`registry_for_permissions()` показывает все).
+`apply_patch` в `ALL_TOOLS` **не входит**: его регистрирует локально только
+`Orchestrator._apply_patches` в coding-флоу, поэтому в обычном ReAct-реестре его нет.
 
 **2.6** `@tool` принимает `capabilities: list[str]`, `timeout_s: float = 30.0`,
 `max_output_chars: int = 5000`, `idempotent: bool = False`. `ToolRegistry.get_spec(name) -> ToolSpec`
@@ -334,15 +348,16 @@ profile → session → config → decorator**. `explain_policy` — пошаг�
 |---|---|---|---|---|---|
 | `read_file`, `list_directory` | `file_ops.py` | auto | chat, plan, agent | нет | `fs.read` |
 | `write_file` | `file_ops.py` | **ask_first** | agent | нет | `fs.write` |
-| `apply_patch` **(10.1)** | `file_ops.py` | **ask_first** | agent | нет | `fs.write` |
+| `apply_patch` **(10.1)** | `file_ops.py` (только coding-flow `Orchestrator`, не в `ALL_TOOLS`) | **ask_first** | agent | нет | `fs.write` |
 | `search_codebase`, `find_references` **(10.3)** | `codebase_search.py` | auto | chat, plan, agent | да | `fs.read` |
 | `web_search` | `web_search.py` | ask_first* | chat, plan, agent | да | `net` |
 | `get_weather` | `weather.py` | auto | chat, plan, agent | да | `net` |
-| `get_current_datetime` | `current_datetime.py` | auto | chat, plan, agent | нет | `ui` |
+| `get_current_datetime` | `current_datetime.py` | auto | chat, plan, agent | нет | — (нет capabilities) |
 | `get_exchange_rate`, `get_exchange_rates_multi` | `exchange_rate.py` | auto | chat, plan, agent | да | `net` |
 | `get_git_status` | `git_ops_tool.py` | auto | chat, plan, agent | нет | `git` |
 | `git_commit` **(9.4)** | `git_ops_tool.py` | ask_first | agent | нет | `git` |
-| `create_snapshot`, `undo_file_snapshot` | `git_ops_tool.py` | **ask_first** | agent | нет | `git` |
+| `create_snapshot` | `git_ops_tool.py` | **ask_first** | agent | нет | `git` |
+| `undo_file_snapshot` | `git_ops_tool.py` | **ask_first** | agent | нет | `git`, `fs.write` |
 | `read_attached_file` | `attached_files.py` | auto | chat, plan, agent | нет | `fs.read` |
 | `record_hypothesis`, `update_hypothesis`, `list_hypotheses` | `hypothesis.py` | auto | chat, plan, agent | нет | `ui` |
 | `run_shell_command` | `shell_ops.py` | **ask_first** | agent | да | `shell` (dangerous mode) |
@@ -376,7 +391,8 @@ profile → session → config → decorator**. `explain_policy` — пошаг�
   `_verify_python_syntax` (`python -m py_compile`); **10.8**: вызывают `LspBridge.diagnostics`
   — ошибки уходят в Observation как `⚠️ LSP: N ошибок …` и в `metadata.lsp_errors`.
 - `tools/test_ops.py::run_tests` **(10.2)** — `framework` (pytest/unittest/dotnet/go/npm) +
-  `target`; возвращает `dict{_llm_text, summary, failures, ok, exit_code, duration_s}`.
+  `target`; возвращает `dict{_llm_text, ok, framework, passed, failed, errors, skipped,
+  failures, duration_s, exit_code}` (ключ `summary` отсутствует; сводная строка — внутри `_llm_text`).
 - `tools/codebase_search.py::find_references` **(10.3)** — LSP `references` или эвристика
   через `VectorStore.search` (помечается «эвристика»).
 - `tools/git_ops.py` — `get_current_branch`, `get_branch_hash`, `get_uncommitted_diff`,
@@ -386,33 +402,37 @@ profile → session → config → decorator**. `explain_policy` — пошаг�
   `undo_file_snapshot`, `git_commit` (10.9, 9.4).
 - `tools/attached_files.py` — `AttachedFileStore.add/find/render`, `read_attached_file(path, offset, limit)`.
   В промпт уходит только начало и конец файла в пределах бюджета; середина — по требованию.
-  Регистрируется только когда вложения есть.
+  В рабочем реестре `ChatPanel` регистрируется только при наличии вложений;
+  `registry_for_permissions()` показывает его всегда.
 - `tools/hypothesis.py` — `record_hypothesis`, `update_hypothesis`, `list_hypotheses`;
   хранилище инжектируется через `AgentContext.hypotheses`.
 - `tools/shell_ops.py::run_shell_command` **(0.1.1)** — PowerShell-команда в песочнице `cwd`.
   **Allowlist** (`_ALLOWLIST_RE`): `Test-Path`, `Get-ChildItem`, `Get-Content`,
   `Select-String`, `Measure-Object`, `Get-Location`, `Resolve-Path`, `Get-FileHash`,
   `python -m pytest|py_compile|unittest|mypy|ruff`,
-  `git status|diff|log|show|branch|rev-parse|describe`, `dotnet test`, `go test`, `npm test`.
+  `git status|diff|log|show|branch|rev-parse|describe`, `dotnet test`, `go test`, `npm test`/`npm run test`.
   **Dangerous mode** (`SecurityPolicy.allow_arbitrary_shell=True`) — снимает allowlist,
   но **чёрный список** (`_BLACKLIST`: rm -rf, Remove-Item -Recurse -Force, del /f|/s|/q,
   rd /s, format, shutdown, reg add, Set-ItemProperty, curl|iwr|Invoke-WebRequest | iex)
   остаётся. Каждый вызов — в `audit.db`. `MAX_OUTPUT_CHARS = 5000`, `MAX_TIMEOUT_S = 300`.
   `policy=ASK_FIRST`, `modes=[AGENT]`, `is_mutating=True`, `category="shell"`,
   `capabilities=["shell", "fs.write"]`; в `chat_auto_tools` **не входит**.
-- `tools/web_search_hygiene.py` — hygiene-фильтр: `filter_query()` (режимы `off/neutral/
-  ask_first/auto`), `redact()` (0.1.2) перед отправкой.
+- `tools/web_search_hygiene.py` — hygiene-фильтр: `filter_query()` работает с режимами из
+  `NetworkMode` (`off` блокируется в `web_search`, `neutral` проверяется здесь), а redaction
+  идёт через `redact_query()` → `core.redaction.redact` (0.1.2) перед отправкой.
 - `tools/mcp_ops.py` **(7)** — `MCPManager` (singleton), `register_mcp_tools(registry)`,
   `_make_callable(server, tool)`. Эвристика capabilities по имени + whitelist
   `MCPServerConfig.capabilities`; `secrets` — всегда excluded.
 - `tools/browser_ops.py` **(2.11)** — `browser_open/snapshot/click/fill/close`,
   singleton backend через `_get_backend(config)`, `shutdown_browser()`.
-- \* `web_search` в декораторе помечен `ask_first`, но **по умолчанию выполняется без диалога**:
-  в `AppConfig` есть секция `confirm` (`enabled`, `web_search`), а Policy Engine (2.7)
-  учитывает её в security-слое. Тумблер — меню File → «Подтверждать запросы в интернет».
-  **`confirm` важнее `tool_policies`:** старые записи `tool_policies: {web_search: ask_first}`
-  больше не включают диалог — только `confirm.web_search: true` (или `confirm.enabled: true`).
-  Сами запросы проходят через `core/security.py` и `tools/web_search_hygiene.py`.
+- \* `web_search` в декораторе помечен `ask_first`, но в режиме CHAT выполняется без диалога:
+  `web_search` входит в `AppConfig.chat_auto_tools` (по умолчанию) и попадает в
+  `session_overrides` через `ChatPanel._current_session_overrides()`. В PLAN/AGENT остаётся
+  `ASK_FIRST`, если нет явного override. Секция `confirm` (`enabled`, `web_search`) сейчас
+  **только хранится в конфиге и переключается в меню** File → «Подтверждать запросы
+  в интернет»; в `effective_policy` она не участвует (сигнал `confirm_web_search_changed`
+  подписчиков не имеет). Сами запросы проходят через `core/security.py` и
+  `tools/web_search_hygiene.py`.
 
 ### `fs/` — индекс проекта и RAG
 
@@ -462,8 +482,9 @@ profile → session → config → decorator**. `explain_policy` — пошаг�
   через `redaction.redact_only` (0.1.2) для `content` и `parts_json`; `get_history` разбирает
   через `TypeAdapter(MessagePart)`. **10.9**: сохраняются `tool_call_id`, `name`.
 - `state/project_settings.py` — `ProjectSettings` в `<проект>/.ollidesk/project_settings.yaml`
-  (модель, режим, температура, max_tokens, `show_reasoning`, **9.4**: `git_branch`,
-  `git_hash`, `git_last_sync`). `snapshot_git_state(project_path)` — снимок для полей git_*.
+  (модель, режим, температура, max_tokens, `show_reasoning`, `planner_model_id`,
+  `analyst_model_id`, **9.4**: `git_branch`, `git_hash`, `git_last_sync`).
+  `snapshot_git_state(project_path)` — снимок для полей git_*.
 - `state/inbox.py` — **2.12** `SessionInbox`: SQLite-очередь `session_inbox` с полями
   `id/session_id/prompt/context_json/mode/created_at/updated_at/state/result_json/error`.
   `enqueue()/claim()/complete()/fail()/recover()/cleanup_old()/list_pending()/count_pending()`.
@@ -482,19 +503,20 @@ MainWindow (QMainWindow, ui/main_window.py) — корень композици�
 │   ├── центральная панель: QStackedWidget
 │   │   ├── страница 0: ChatPanel (базовый экран)
 │   │   └── страница 1: EditorWidget (Monaco, собственный QTabBar для файлов)
-│   └── поповер-настройки: AgentSettingsDialog (⚙ в ChatPanel)
+│   └── модальный диалог: AgentSettingsDialog (⚙ → ChatPanel.agent_panel_toggle → exec())
 └── QStatusBar: путь проекта + StatusDashboard (backend/pipeline/tok/s/RAG/tools/budget/cache/coder/browser/search/git/memory/mcp/freedom/inbox/activity)
 ```
 
-**9.1** — чат больше не вкладка: `QStackedWidget` в `_create_center_panel`; `QTabWidget`
-авто-скрывается при `tab_count() == 0` (сигнал `EditorWidget.tabs_changed(int)`).
-`MainWindow._on_editor_tabs_changed` / `_switch_to_chat` / `_switch_to_editor`.
+**9.1** — чат больше не вкладка: `QStackedWidget` в `_create_center_panel`; вкладки файлов
+живут в `EditorWidget.tab_bar` (`QTabBar`). При `EditorWidget.tabs_changed(0)`
+`MainWindow._on_editor_tabs_changed` переключает `center_stack` на чат;
+переключение — `_switch_to_chat` / `_switch_to_editor`.
 
 | Модуль | Назначение |
 |---|---|
 | `ui/main_window.py` | Оболочка, открытие проекта и список последних, оркестрация индексации, меню, переключение темы. Владеет `SessionStore`, `RoleManager`, `SystemPromptManager`, `FileIndexer`, `SearchCache`. Контроллеры: `self.file_tree_controller`, `self.indexing_controller`, `self.ollama_controller`, `self.menu_bar`. **Ollama-клиент, реестр и проверки живут в `OllamaController`** — MainWindow только подключает его сигналы к UI-слотам (`_on_ollama_models_synced`, `_on_model_check_progress`, `_on_model_checked`, `_on_model_check_finished`, `_on_ollama_check_state`, `_on_ollama_check_refused`); `_start_model_check` — тонкий делегат `toggle_tools_check()`, `closeEvent` → `ollama_controller.shutdown()`. `base_url` Ollama — из `config.backends.ollama_url`. `_do_open_project` показывает структуру при первом открытии (9.2); `_on_editor_tabs_changed`, `_switch_to_chat`/`_switch_to_editor`, `_show_chat_tab`/`_show_editor_tab`, `_diff_current_editor_file`, `_on_show_diff`, `_show_file_diff`, `_install_global_shortcuts`, `_register_palette_commands`, `_on_menu_profile_selected`, `_open_benchmark`, `_open_profile_editor`, `_open_memory_dialog`, `_open_permissions`, `_on_theme_changed_for_editor`, `_stop_all_threads` |
 | `ui/chat/panel.py` | Панель чата с миксинами `BackendsMixin` + `ResearchMixin` + `OllamaModelsMixin`. Поля и виджеты создаются в `ChatPanel.__init__`/`_setup_ui`, миксины обращаются к ним через `self`. Регистрация инструментов: `_build_registry` обходит `tools.registry.ALL_TOOLS`; `_current_session_overrides()` — `chat_auto_tools`/`tool_policies`/`session_overrides`. Запуск ReAct: `_project_size()` → `_resolve_research_mode()` → `_build_agent_context(mode, rag_context)` → `_launch_agent_thread(...)` — единый путь для Chat/Plan/Agent. Клиент и имя модели — только из `_client_and_model(mode)` / `active_model_name()`. `_ensure_memory_service`, `_ensure_inbox`, `_recover_inbox_on_startup`, `_sync_inbox_indicator`, `_build_git_context` (через `ProjectService`), `_build_assistant_message`, `_render_assistant_parts`, `_remember_if_needed`, `_build_reflection`, `_allow_tool_for_session`, `_on_undo_file_snapshot`. Research-визуал: `ReasoningPanel` внутри пузыря, `ChatHypothesisItem`, `ChatResearchPassport` (рендер — в `ResearchMixin`). `continue_btn` + `_continue_after_limit` + `_continue_unlimited`; `set_theme`, `set_dashboard`, `_on_bus_event`, `registry_for_permissions`, `refresh_pipeline_selectors`, `refresh_profiles_selector`, `_apply_profile`, `_on_profile_changed`, `_back_to_development`, `_start_mcp_init`, `_on_mcp_initialized`, `shutdown` |
-| `ui/chat/backends.py` | `BackendsMixin`: `reload_slm`, `_detect_and_load_slm`, `_apply_backend_config`, `_detect_backends`, `_active_backend_label`, `_emit_backend_status`, `_check_ollama_async`, `_on_ollama_check_result`, `_on_slm_loaded`, `_load_slm_async`, `_on_slm_error`. Авто-скачивание SLM удалено (`_download_and_load_slm`/`_on_slm_progress`/`_on_slm_downloaded`):
+| `ui/chat/backends.py` | `BackendsMixin`: `reload_slm`, `_detect_and_load_slm`, `_apply_backend_config`, `_config_slm_enabled`, `_detect_backends`, `_active_backend_label`, `_emit_backend_status`, `_check_ollama_async`, `_on_ollama_check_result`, `_on_slm_loaded`, `_load_slm_async`, `_on_slm_error`. Авто-скачивание SLM удалено (`_download_and_load_slm`/`_on_slm_progress`/`_on_slm_downloaded`):
 модели ставятся через `SLMModelsDialog` или мастер; `_SLMDownloadThread` остаётся в
 `threads.py` для диалога, `_on_slm_error` — общий обработчик загрузки |
 | `ui/chat/research.py` | `ResearchMixin`: `_reset_research_state`, `_on_research_mode_detected`, `_on_thought_chunk`, `_on_final_answer_started`, `_on_final_chunk`, `_on_research_summary_ready`, `_should_show_passport`, `_show_research_passport`, `_pipeline_status_label`, `_update_pipeline_status`, `_pipeline_tooltip`, `_ensure_orchestrator`, `reset_pipeline`, `_on_pool_loaded`, `_on_pool_error`, `_on_orchestrator_result`, `_on_orchestrator_event`, `_on_pool_progress`. Паспорт рендерится только здесь (дубль в panel.py удалён); evidence-сводка выводится
@@ -504,7 +526,7 @@ MainWindow (QMainWindow, ui/main_window.py) — корень композици�
 | `ui/ollama_controller.py` | `OllamaController` (QObject) + `ModelCheckThread`. Владеет `OllamaClient`, `ModelRegistry`, потоками проверки доступности (`_OllamaCheckThread`) и tools (`ModelCheckThread`); состояние `is_connected`/`available_models`/`is_checking`. API: `check_connection()`, `toggle_tools_check()`, `stop_tools_check()`, `shutdown()`, свойства `registry`/`base_url`. Сигналы: `models_synced(list)`, `check_progress(str,int,int)`, `model_checked(str,bool)`, `check_finished(dict)`, `check_state_changed(str: checking/stopping/idle/background)`, `check_refused(str: disabled/unavailable)`. Ни одного HTTP-запроса, если Ollama не в `backends.enabled`. Сигнал потока называется `check_finished` — чтобы не перекрывать `QThread.finished` |
 | `ui/chat/reasoning_panel.py` | `ReasoningPanel` — панель рассуждений внутри пузыря ассистента: `append_thought_token`/`append_thought_block`, `append_action`, `append_result`, `append_nudge`, `append_phase`, `append_status`, `mark_interrupted` |
 | `ui/chat/threads.py` | Мост async ↔ Qt: `AgentChatThread` (роутинг в `Orchestrator`/`AgentLoop`, `inbox_id`+`inbox`, `tool_service`), `RagSearchThread`, `WebSearchThread`, `_OllamaCheckThread`, `_SLMLoadThread`, `_SLMDownloadThread`, `_ModelPoolLoadThread` (последовательная загрузка, per-role timeout 90 с, LRU), `_BenchmarkThread`. Низкоуровневые `text_delta`/`reasoning_delta`/`stream_started`/`stream_finished`; `budget_warning`/`budget_exceeded`/`agent_finished` |
-| `ui/chat/message_item.py` | Композитный «пузырь»: `ReasoningPanel` + `TextWidget` + `ToolCallCard`. `render_markdown` — вручную, `re` + `pygments`, с поддержкой заголовков/списков/чек-листов/таблиц/цитат/кода. `ChatActivityItem`, `ChatSourcesItem`, `ChatHypothesisItem`, `ChatDiagramItem`. `ToolCallCard` с diff-режимом для `write_file`/`apply_patch` (📂/🔍/↩), `_truncate_preview`, `_escape_diff`, `_add_lsp_link` (10.8), `snapshot_undo_requested` (10.9), `show_diff_requested`, `open_in_editor_requested` |
+| `ui/chat/message_item.py` | Композитный «пузырь»: `ReasoningPanel` + `TextWidget` + `ToolCallCard`. `render_markdown` — вручную, `re` + `pygments`, с поддержкой заголовков/списков/чек-листов/таблиц/цитат/кода. `ChatActivityItem`, `ChatSourcesItem`, `ChatHypothesisItem`, `ChatDiagramItem`. `ToolCallCard` с diff-режимом для `write_file`/`apply_patch` (📂/🔍/↩), `snapshot_undo_requested` (10.9), `show_diff_requested`, `open_in_editor_requested`; `_add_lsp_link` (10.8) — метод карточки, `_truncate_preview`/`_escape_diff` — функции модуля |
 | `ui/chat/research_passport.py` | `ChatResearchPassport`: финальный паспорт исследования — выводы агента, KPI, прочитанные файлы, гипотезы, копирование в Markdown |
 | `ui/file_tree_delegate.py` | Git-подсветка в дереве, `git status --porcelain` в `QThreadPool` (`_GitStatusWorker`), `_running`-флаг |
 | `ui/file_tree_controller.py` | `FileTreeController`: `QTreeView` + `GitStatusDelegate` + файловые операции. Сигналы: `file_open_requested`, `file_renamed`, `file_deleted`, `branch_changed`, `file_diff_requested` |
@@ -513,7 +535,7 @@ MainWindow (QMainWindow, ui/main_window.py) — корень композици�
 | `ui/command_registry.py` | `CommandRegistry`, `PaletteCommand` |
 | `ui/theme.py` | `ColorTokens`/`TypographyTokens`/`SpacingTokens`/`RadiusTokens`, `_build_qss`, `DARK_STYLESHEET`/`LIGHT_STYLESHEET`, `get_colors`, `get_stylesheet` |
 | `ui/widgets/auto_scroll.py` | `AutoScrollArea`: sticky-to-bottom с порогом 32 px, кнопка «▼ Вниз» |
-| `ui/widgets/status_dashboard.py` | `StatusDashboard`: backend/pipeline/tok/s/RAG/tools/budget/cache/coder/browser/search/git/memory/mcp/freedom/inbox/activity. Методы: `set_activity_state`, `set_last_event_tooltip`, `set_backend`, `set_pipeline`, `set_tok_per_sec`, `set_rag`, `set_tools_active`, `set_budget`, `set_finish_reason`, `set_cache`, `set_coder`, `set_browser`, `set_search`, `set_git_branch`, `set_memory`, `set_mcp`, `set_freedom`, `set_inbox` |
+| `ui/widgets/status_dashboard.py` | `StatusDashboard`: backend/pipeline/tok/s/RAG/tools/budget/cache/coder/browser/search/git/memory/mcp/freedom/inbox/activity. Методы: `set_activity_state`, `set_last_event_tooltip`, `set_backend`, `set_pipeline`, `set_perf` (tok/s + cache), `set_rag`, `set_tools_active`, `set_budget`, `set_finish_reason`, `set_coder`, `set_net` (браузер + поиск), `set_git_branch`, `set_memory`, `set_mcp`, `set_freedom`, `set_inbox` |
 | `ui/widgets/pipeline_selectors.py` | `PipelineSelectors`: ComboBox planner/analyst + «⋯» + индикатор состояния. **9.3.2**: `_apply_coder_highlight` — bold+цвет coder-моделей в `development`, иконки ролей, `set_recommended_model`, `set_active_profile` |
 | `ui/widgets/profiles_selector.py` | `ProfilesSelector`: ComboBox профилей |
 | `ui/widgets/command_completer.py` | `CommandCompleter`: QCompleter для `@`-команд (9.5.4) |
@@ -525,11 +547,12 @@ MainWindow (QMainWindow, ui/main_window.py) — корень композици�
 | `ui/dialogs/settings_dialog.py` | Глобальные и проектные настройки индексации; вкладка «Бэкенды LLM» |
 | `ui/dialogs/model_manager_dialog.py` | Модели Ollama: таблица, sync, `ollama pull` |
 | `ui/dialogs/slm_models_dialog.py` | Менеджер GGUF-моделей. **9.3.1**: кнопка «🔍 Поиск HF» (`_open_hf_dialog`, `_on_hf_download`, `_on_hf_add_to_catalog`); **9.3.3**: запись в `slm_models.yaml` через `save_slm_models` |
+| `ui/dialogs/verification_report_dialog.py` | `VerificationRow`, `VerificationReportDialog` — отчёт целостности GGUF («🔍 Проверить все модели» в `SLMModelsDialog`); сигналы `redownload_requested` / `delete_broken_requested` |
 | `ui/dialogs/hf_dialog.py` | **9.3.1**: `HFDialog` — вкладка «Поиск HF» с фоновыми `_SearchThread`/`_InfoThread`; сигналы `download_requested`, `add_to_catalog_requested` |
 | `ui/dialogs/tool_confirmation_dialog.py` | Одобрить / отклонить / отредактировать аргументы; `session_allow_requested` (📌 «Разрешить на сессию», 2.7/9.10). `_coerce_value(raw, orig_type)` |
 | `ui/dialogs/session_manager_dialog.py` | Таблица сессий: открыть, удалить, экспорт, «Создать проект из сессии»; preview |
 | `ui/dialogs/prompt_editor_dialog.py` | Редактор системных промптов и ролей: вкладки «Редактор»/«Превью», «↩ По умолчанию», сохранение с `clear_cache()`/`reload()` |
-| `ui/dialogs/agent_settings_dialog.py` | Настройки агента (поповер из ⚙): temperature, max tokens, context window, max iterations, show_reasoning, tools, RAG, «dangerous mode» (0.1.1), MCP toggle (7), browser mode + full_access_ack (2.11) |
+| `ui/dialogs/agent_settings_dialog.py` | Настройки агента (модальный диалог из ⚙ через `ChatPanel.agent_panel_toggle` → `MainWindow._toggle_side_panel`): temperature, max tokens, context window, max iterations, show_reasoning, tools, RAG, «dangerous mode» (0.1.1), MCP toggle (7), browser mode + full_access_ack (2.11) |
 | `ui/dialogs/benchmark_dialog.py` | Замеры производительности (TTFT, tok/s, load), экспорт CSV/Markdown (4.7.B) |
 | `ui/dialogs/document_preview_dialog.py` | Предпросмотр извлечённого текста (9.4.8); OCR-кнопка при пустом тексте |
 | `ui/dialogs/export_chat_dialog.py` | Экспорт чата (MD/HTML) |
@@ -537,8 +560,9 @@ MainWindow (QMainWindow, ui/main_window.py) — корень композици�
 | `ui/dialogs/permissions_dashboard.py` | **9.10**: `PermissionsDashboard` — 4 вкладки (по профилям, по capabilities, audit, объяснение блокировки); reset session overrides |
 | `ui/dialogs/memory_dialog.py` | **4.3**: `MemoryDialog` — рефлексии/решения/настройки; поиск, удаление, экспорт |
 | `ui/mermaid_view.py` | `DiagramView`: ASCII ↔ Mermaid (QWebEngine + локальный `mermaid.min.js`) |
-| `ui/web_editor/editor_widget.py` | `QWebEngineView` + `PythonBridge`. `open_file(path, line=0)`, `show_git_diff_for_file(path)`, `show_diff_from_texts(...)`, `_on_editor_tabs_changed`, сигнал `tabs_changed(int)`, `set_theme(theme)`, `_on_web_loaded` (тема применяется после load) |
+| `ui/web_editor/editor_widget.py` | `QWebEngineView` + `PythonBridge`. `open_file(path, line=0)`, `show_git_diff_for_file(path)`, `show_diff_from_texts(...)`, `_on_tab_changed`, сигнал `tabs_changed(int)` (обработчик — `MainWindow._on_editor_tabs_changed`), `set_theme(theme)`, `_on_web_loaded` (тема применяется после load) |
 | `ui/web_editor/editor.js` | Monaco: загрузка файлов, diff-режим, статус-бар, `openFile(path, line)`, `setTheme(theme)`, `saveFile`, `closeFile`, `renameOpenFile` |
+| `ui/web_editor/download_monaco.py`, `ui/web_editor/download_mermaid.py` | CLI-загрузчики vendor-ассетов (Monaco и `mermaid.min.js` 10.9.1) в `ui/web_editor/vendor/` |
 
 Мост QWebChannel (`PythonBridge`, зарегистрирован как `pythonBridge`):
 
@@ -549,7 +573,7 @@ MainWindow (QMainWindow, ui/main_window.py) — корень композици�
 | JS → Py | `set_dirty` `@Slot` | `(file_path, is_dirty)` |
 | Py → JS | `file_content_ready` `Signal` | `(str, str)` → `onFileContentReady(...)` |
 | Py → JS | `file_write_result` `Signal` | `(str, bool)` → `onFileWriteResult(...)` |
-| Py → JS | `file_dirty_changed` `Signal` | `(str, bool)` → `_on_dirty_changed(...)` |
+| Py → Py (UI) | `file_dirty_changed` `Signal` | `(str, bool)` → `EditorWidget._on_dirty_changed` (обновляет заголовок вкладки) |
 
 JS выделяет `requestId`, кладёт `resolve` в `pendingRequests` — fire-and-forget
 превращается в Promise. Py → JS: `open_file(path, line)`, `show_diff`, `accept_diff`,
@@ -571,7 +595,8 @@ Diff из карточки `write_file`/`apply_patch` (`ToolCallCard.show_diff_r
   ├─ @path <путь> [вопрос]  → авто-детект: каталог → как @dir, иначе как @file
   └─ обычный текст
        └─(Ctrl+Enter или кнопка)→ **inbox.enqueue** (2.12) → **RAG-пре-поиск**
-       │     (RagSearchThread): detect_query_scope → file_filter,
+       │     (если RAG включён в профиле и есть vector_store; RagSearchThread):
+       │     detect_query_scope → file_filter,
        │     дедуп чанков по файлу, бюджет rag_char_budget(num_ctx);
        │     источники — ChatSourcesItem (клик → редактор);
        │     эмит rag.search.started/found/empty в EventBus
@@ -609,7 +634,9 @@ Diff из карточки `write_file`/`apply_patch` (`ToolCallCard.show_diff_r
                         ├─ эмит tool.started/finished/error в EventBus
                         └─ **verify/tests**: `apply_patch`/`write_file` → LSP-ошибки в Observation
                            (10.8); `run_tests` (10.2) → failures в metadata
-               ├─ `_final_call_no_tools` → **verify** (10.4) → [fail] одна регенерация
+               ├─ естественный финальный ответ → **verify** (10.4; не в forced-synthesis
+               │  ветках `_final_call_no_tools`; нужны vector_store/project_map, PLAN/AGENT
+               │  или research-CHAT, длина >80) → [fail] одна регенерация
                └─ **inbox.complete** / **inbox.fail**; **budget.warning/exceeded**;
                   **agent.finished** → StatusDashboard
 ```
@@ -872,22 +899,21 @@ uv run pytest --cov=agents --cov=core --cov=fs --cov=state --cov=tools --cov=ui 
 
 | Файл | О чём |
 |---|---|
-| `README.md` | Быстрый старт, стек |
+| `README.md` | Быстрый старт, стек (частично устарел: Ollama-first, Python 3.11, `scripts/download_monaco.py`) |
 | `docs/USER_GUIDE.md` | Руководство пользователя |
-| `docs/PLAN_MODERNIZATION.md` | **План доработки проекта** (актуальные задачи, приоритеты, статус; фазы 0.1–10) |
-| `docs/Roadmap.md` | Идеи и заметки по развитию |
-| `docs/Model.md` | Заметки по моделям |
+| `docs/PLAN_MODERNIZATION.md` | **План доработки проекта** (актуальные задачи, приоритеты, статус; фазы 0–11) — рабочая копия может быть изменена |
 | `docs/DEPENDENCY.md` | Управление зависимостями |
 | `docs/VERSION.md` | Релизный процесс (SemVer, git-cliff, bump) |
-| `docs/Notes.md` | Заметки по окружению и командам |
-| `docs/SECURITY.md` | **0.1.1** Политика безопасности: shell allowlist, dangerous mode, redaction, audit log |
-| `docs/BENCHMARK.md` | **4.7.B** Результаты замеров TTFT/tok/s/load |
-| `docs/CODING_BENCH.md` | **10.5** Метрики Coding Bench (pass@1, tool success, invalid args) |
-| `docs/MEMORY.md` | **4.3** Эпизодическая память (схема, recall, приватность) |
-| `docs/SEARCH.md` | **2.13** Цепочка поиска (провайдеры, кэш, fallback) |
-| `docs/BROWSER.md` | **2.11** Три режима браузера (isolated/extension/full) |
+| `docs/ReBranding.md` | Наброски по ребрендингу |
+| `docs/Roadmap.md` | Идеи и заметки по развитию — локальный файл, **не трекается** (`.gitignore`) |
+| `docs/Model.md` | Заметки по моделям — локальный файл, **не трекается** (`.gitignore`) |
+| `docs/Notes.md` | Заметки по окружению и командам — локальный файл, **не трекается** (`.gitignore`) |
 | `.ollidesk/rules.md` | Правила проекта, инжектируются в агента |
 | `.ollidesk/config.yaml` | Конфигурация OlliDesk для этого репозитория |
+
+`docs/SECURITY.md`, `docs/BENCHMARK.md`, `docs/CODING_BENCH.md`, `docs/MEMORY.md`,
+`docs/SEARCH.md`, `docs/BROWSER.md` в плане упоминаются, но **файлами пока не созданы** —
+не считай их доступными. Актуальные сведения о security/памяти/поиске/браузере — в §4–§5.
 
 При изменении архитектуры или процесса разработки обновляй `AGENTS.md` и
 `docs/PLAN_MODERNIZATION.md`.
@@ -944,8 +970,9 @@ uv run pytest --cov=agents --cov=core --cov=fs --cov=state --cov=tools --cov=ui 
     Если финальный синтез не сформирован, `ChatPanel` показывает явное предупреждение в
     разделе «Выводы агента».
 16. **CPU-only analyst: `n_ctx` берётся из `n_ctx_hint` профиля и `budget_by_ram`** (4.2).
-    Жёсткого cap 8192 больше нет; не поднимай `n_ctx` вслепую — сначала проверь RAM и
-    реальную скорость генерации (`agents/benchmark.py`).
+    В рантайм-оптимизаторе `slm_optimizer.optimize` жёсткого cap 8192 больше нет
+    (он остался только в миграторе `core/config_migrate.py`); не поднимай `n_ctx` вслепую —
+    сначала проверь RAM и реальную скорость генерации (`agents/benchmark.py`).
 17. **`ChatMessage`/`ChatChunk` — типизированные части (`MessagePart`).** `content` /
     `reasoning_content` / `tool_calls` — read-only `@property`, собираемые из `parts`.
     Для изменения используй `ChatMessage.with_content(...)` или конструируй
@@ -969,8 +996,8 @@ uv run pytest --cov=agents --cov=core --cov=fs --cov=state --cov=tools --cov=ui 
     рекурсивном `emit()`.
 23. **`ToolSpec`/`capabilities` реализованы.** Для новых инструментов `capabilities` —
     обязательны; `secrets` — всегда excluded в `effective_policy`. `Policy Engine` заменил
-    `_apply_config_policies`; приоритет `security > secrets > mode > freedom > profile >
-    session > config > decorator`.
+    `_apply_config_policies`; приоритет `secrets → security → mode → freedom → profile →
+    session → config → decorator`.
 24. **Shell allowlist реализован** (0.1.1). Dangerous mode (`allow_arbitrary_shell=True`)
     снимает allowlist, но чёрный список остаётся. Каждый вызов в audit.db. Не расширяй
     dangerous-поверхность без явного решения.
@@ -988,9 +1015,11 @@ uv run pytest --cov=agents --cov=core --cov=fs --cov=state --cov=tools --cov=ui 
 29. **EventBus-sink и подписчики.** Все подписчики — неблокирующие. Тяжёлое (I/O, парсинг)
     — в worker'е через `QThread`. `logger.info` тоже проходит через sink.
 30. **`effective_policy` приоритет.** `secrets` → `security` → `mode` → `freedom` → `profile`
-    → `session` → `config` → `decorator`. `confirm.web_search` — внутри security-слоя.
-    Старые `tool_policies: {web_search: ask_first}` больше не включают диалог — только
-    `confirm.web_search: true`.
+    → `session` → `config` → `decorator`. `confirm.web_search` сейчас только хранится в
+    конфиге и переключается в меню (сигнал `confirm_web_search_changed` без подписчиков);
+    в `effective_policy` он не участвует. В CHAT подтверждение `web_search` снимается через
+    `AppConfig.chat_auto_tools` → `session_overrides`, в PLAN/AGENT остаётся `ASK_FIRST`,
+    если нет явного override.
 31. **`browser_control` три режима** (2.11). `isolated` по умолчанию; `extension` — через
     WebSocket-релей к расширению; `full` — только при явном `full_access_acknowledged=True`,
     иначе `BrowserError`. `create_backend(config)` возвращает `None`, если playwright/
@@ -1011,7 +1040,8 @@ uv run pytest --cov=agents --cov=core --cov=fs --cov=state --cov=tools --cov=ui 
     `ask_first` / `auto`.
 36. **Не путай «сделано» и «запланировано» в `PLAN_MODERNIZATION.md`.** Полностью
     завершённые разделы удалены, чтобы файл оставался компактным; актуальные задачи — в
-    фазах 0.1, 2.5–2.9, 4.5–4.9, 5–10. Если правишь код в области, упомянутой в плане,
-    сверяйся с текущим разделом и обновляй статус (`[ ]` → `[x]`). **Пункты, помеченные
-    как `[план X.Y]`, ещё не реализованы** — не считай их доступными в коде.
+    фазах 0 (0.2–0.3), 2 (2.3, 2.4, 2.8), 4 (4.5–4.10), 5, 7–9 и 11; точный состав —
+    в заголовках самого плана. Если правишь код в области, упомянутой в плане, сверяйся
+    с текущим разделом и обновляй статус (`[ ]` → `[x]`). **Пункты, помеченные как
+    `[план X.Y]`, ещё не реализованы** — не считай их доступными в коде.
 
