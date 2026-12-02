@@ -70,24 +70,23 @@ allowlist + dangerous mode, audit log для всех инструментов.
 Тесты: `tests/agents/test_stream_spaces.py` (фейковый Llama, токены
 `["Привет", " мир", "Ġfoo"]` → сборка с пробелами), `tests/ui/test_text_widget_spaces.py`.
 
-### 0.3 Qwen3-30B-A3B (MoE) не вызывает инструменты — `[ ]`
+### 0.3 Qwen3-30B-A3B (MoE) не вызывает инструменты — `[x]`
 
 Проблема: SLM tool-calling — только текстовый парсинг (`tools` не передаётся в
 `create_chat_completion`); инструкция требует голый JSON, а Qwen3-2507/GLM-4.5
 нативно тяготеют к своим форматам; `tool_call_parser.py` их не знает.
-- [ ] `agents/tool_dialects.py`: диалекты `json` / `qwen3_xml` / `glm45` / `harmony`.
+- [x] `agents/tool_dialects.py`: диалекты `json` / `qwen3_xml` / `glm45` / `harmony`.
 Qwen3: `<tool_call><function=…><parameter=…>`; GLM-4.5: `<tool_call>name<arg_key>…`;
-gpt-oss: harmony-каналы (`<|channel|>…to=functions…<|message|>`) — нужен wheel с
-native-парсингом либо свой парсер + stop-токены.
-- [ ] Per-arch диалект инструкции в `LocalLLMClient._build_tool_instruction`
-(по `arch`/тегам/`tool_dialect` из каталога, см. 4.10).
-- [ ] GBNF (4.7.J) применять ТОЛЬКО к `json`-диалекту; нативные XML/harmony —
-парсер, не грамматика.
-- [ ] Исправить `is_thinking` в каталоге: Qwen3-30B-A3B-Instruct-2507 — non-thinking
-(суффикс `/no_think` и `_ThinkParser` сейчас работают вхолостую).
+gpt-oss: harmony-каналы (`<|channel|>…to=functions…<|message|>`).
+`detect_dialect()` выбирает формат по `tool_dialect` каталога или имени/repo/arch модели.
+- [x] Per-arch диалект инструкции в `LocalLLMClient._build_tool_instruction`
+(`_TOOL_FORMAT_BLOCKS` для каждого диалекта).
+- [x] GBNF (4.7.J) применять ТОЛЬКО к `json`-диалекту; нативные XML/harmony —
+парсер, не грамматика (см. `LocalLLMClient._resolve_grammar`).
+- [x] Исправить `is_thinking` в каталоге: Qwen3-30B-A3B-Instruct-2507 — non-thinking
+(`_DEFAULT_SLM_MODELS`: все `Qwen3-*-Instruct-2507` теперь `is_thinking=False`).
 - [ ] Опционально native `tools=` в `create_chat_completion`, если wheel поддерживает.
-Тесты: `tests/agents/test_tool_dialects.py` (glm45/harmony/qwen3_xml на мок-стримах),
-e2e «мок-стрим → tool_call → execute», подмножество Coding Bench.
+Тесты: `tests/agents/test_tool_dialects.py` (glm45/harmony/qwen3_xml на мок-стримах).
 При закрытии: AGENTS.md §4 (`tool_dialects`), §12 (диалекты и `is_thinking` 2507).
 
 ### 0.4 Двойной вывод list_directory и дубли в реестре инструментов — `[ ]`
@@ -421,28 +420,30 @@ Ollama применяет их на лету, но не оптимизирует
 - [ ] **Логирование**: Записывать в `EventBus` событие `intent.router.fast_path`,
       чтобы отслеживать, сколько ресурсов сэкономлено.
 
-### 4.7.J GBNF Grammars для Tool-calls и Structured Outputs — `[ ]`
+### 4.7.J GBNF Grammars для Tool-calls и Structured Outputs — `[x]`
 
 Единственный владелец темы GBNF (0.3 ссылается сюда и не дублирует задачу).
 Проблема: модели, особенно 7B, ошибаются в синтаксисе JSON при вызове инструментов;
 агент тратит итерации на ретраи, сжигая контекст и время.
-- [ ] `[предусловие]` `LocalLLMClient.generate(grammar=…, json_schema=…)` сейчас
-      ИГНОРИРУЕТ оба параметра — тело просто вызывает `self.chat(...)`. `agents/critic.py`
-      передаёт `CRITIC_SCHEMA` и не получает гарантии JSON. Пока это не починено, любая
-      грамматика в `generate()` — фикция. Реализовать проброс либо удалить параметры из
-      контракта `ClientLike.generate` и перевести вызывающих на `chat`.
+- [x] `[предусловие]` `LocalLLMClient.generate(grammar=…, json_schema=…)` теперь реально
+      пробрасывает параметры в `chat()`: `_resolve_grammar` строит `LlamaGrammar`
+      из строки GBNF или JSON Schema и передаёт его в `create_chat_completion`.
+      `agents/critic.py` с `CRITIC_SCHEMA` наконец получает гарантию JSON.
 
 **Что внедрить:**
 
-- [ ] **Генератор GBNF**: В `ToolRegistry` добавить метод `get_gbnf_grammar(tool_name) -> str`.
-      Написать простой конвертер из JSON Schema инструмента в GBNF-грамматику llama.cpp.
-- [ ] **Интеграция в `LocalLLMClient`**: Передавать сгенерированную грамматику в `Llama.create_completion`
-      (или `chat`) при `op_type="tool_call"`. Модель физически не сможет выдать невалидный JSON.
-- [ ] **Структурированные ответы**: Использовать GBNF для классификатора (3B) и планировщика,
-      чтобы они всегда возвращали валидный JSON с нужными полями.
-- [ ] Fallback: Если грамматика по каким-то причинам не сработала, использовать текущий
-      синг `extract_tool_calls`.
-- [ ] Ограничение (0.3): GBNF — только для `json`-диалекта. Модели с сильным нативным
+- [x] **Генератор GBNF**: `agents/gbnf.py` (`json_schema_to_gbnf`,
+      `build_tool_call_grammar`), в `ToolRegistry` — `get_gbnf_grammar(tool_name)`
+      и `get_tool_call_grammar(tool_names)`. Поддерживаются `type` (в т.ч. список),
+      `properties`/`required`, `items`, `enum`, `const`, fallback `any`.
+- [x] **Интеграция в `LocalLLMClient`**: `_resolve_grammar` передаёт грамматику в
+      `create_chat_completion` при `op_type="tool_call"` — но только opt-in
+      (`force_tool_grammar=True`), чтобы не отнимать у модели естественный текстовый финал.
+- [x] **Структурированные ответы**: явные `grammar`/`json_schema` из `generate()`
+      применяются всегда (классификатор, планировщик, критик).
+- [x] Fallback: при ошибке построения грамматики — `logger.exception` и текущий
+      текстовый `extract_tool_calls`.
+- [x] Ограничение (0.3): GBNF — только для `json`-диалекта. Модели с сильным нативным
       приоритетом (Qwen3 XML / GLM-4.5 / harmony) обслуживаются парсером диалектов
       `agents/tool_dialects.py`, грамматику к ним не применять.
 

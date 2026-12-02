@@ -548,6 +548,7 @@ class _SLMLoadThread(QThread):
         max_tokens: int = 1024,
         params: OptimizedParams | None = None,
         is_thinking: bool = False,
+        tool_dialect: str = "",
     ):
         super().__init__()
         self.chat_path = chat_path
@@ -559,6 +560,7 @@ class _SLMLoadThread(QThread):
         self.max_tokens = max_tokens
         self.params: OptimizedParams | None = params
         self.is_thinking = is_thinking
+        self.tool_dialect = tool_dialect
 
     def run(self):
         try:
@@ -572,6 +574,7 @@ class _SLMLoadThread(QThread):
                 max_tokens=self.max_tokens,
                 params=self.params,
                 is_thinking=self.is_thinking,
+                tool_dialect=self.tool_dialect,
             )
             self.finished.emit(client)
         except Exception as e:
@@ -859,12 +862,14 @@ class _ModelPoolLoadThread(QThread):
                         None,
                     )
                 is_thinking = bool(info.is_thinking) if info else False
+                tool_dialect = info.tool_dialect if info else ""
 
                 return LocalLLMClient(
                     model_path=path,
                     params=params,
                     max_tokens=max_tokens,
                     is_thinking=is_thinking,
+                    tool_dialect=tool_dialect,
                 )
 
             # --- 5. Последовательная загрузка ----------------------------

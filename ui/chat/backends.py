@@ -330,6 +330,7 @@ class BackendsMixin:
         except Exception:
             pass
         is_thinking = bool(selected_info.is_thinking) if selected_info else False
+        tool_dialect = selected_info.tool_dialect if selected_info else ""
 
         self._slm_load_thread = _SLMLoadThread(
             chat_path,
@@ -341,6 +342,7 @@ class BackendsMixin:
             max_tokens=max_tokens,
             params=params,
             is_thinking=is_thinking,
+            tool_dialect=tool_dialect,
         )
         self._slm_load_thread.finished.connect(
             lambda client, gen=generation: self._on_slm_loaded(client, gen)

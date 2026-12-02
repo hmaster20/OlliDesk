@@ -30,6 +30,7 @@ from agents.ollama_client import (
     ToolCallPart,
 )
 from agents.tool_call_parser import extract_tool_calls
+from agents.tool_dialects import detect_dialect
 
 if TYPE_CHECKING:
     from agents.slm_optimizer import OptimizedParams
@@ -64,6 +65,58 @@ _FORMAT_INSTRUCTION = (
     "(- или 1.), маркер в начале строки. Код, конфиги и команды — ТОЛЬКО в "
     "блоках ```язык. Не используй LaTeX ($$, \\( \\)) и HTML-теги."
 )
+
+
+# [0.3] Формат вызова инструмента под конкретный диалект модели. Нативные
+# XML/harmony-форматы не прогоняются через GBNF: их разбирает
+# `agents/tool_dialects.py`.
+_TOOL_FORMAT_BLOCKS: dict[str, list[str]] = {
+    "json": [
+        "ФОРМАТ ВЫЗОВА — только JSON, без текста вокруг:",
+        '{"name": "имя_инструмента", "arguments": {"параметр": "значение"}}',
+        "",
+        "ПРИМЕРЫ ВЫЗОВОВ:",
+        '  {"name": "list_directory", "arguments": {"path": "."}}',
+        '  {"name": "read_file", "arguments": {"path": "README.md"}}',
+        '  {"name": "search_codebase", "arguments": {"query": "точка входа приложения"}}',
+        '  {"name": "get_weather", "arguments": {"city": "Москва"}}',
+        '  {"name": "web_search", "arguments": {"query": "актуальная документация"}}',
+        '  {"name": "get_current_datetime", "arguments": {}}',
+    ],
+    "qwen3_xml": [
+        "ФОРМАТ ВЫЗОВА — XML Qwen3, без текста вокруг:",
+        "<tool_call>",
+        "<function=имя_инструмента>",
+        "<parameter=параметр>значение</parameter>",
+        "</function>",
+        "</tool_call>",
+        "",
+        "ПРИМЕРЫ ВЫЗОВОВ:",
+        "<tool_call><function=list_directory><parameter=path>.</parameter></function></tool_call>",
+        "<tool_call><function=read_file><parameter=path>README.md</parameter></function></tool_call>",
+        "<tool_call><function=get_current_datetime></function></tool_call>",
+    ],
+    "glm45": [
+        "ФОРМАТ ВЫЗОВА — GLM-4.5, без текста вокруг:",
+        "<tool_call>имя_инструмента<arg_key>параметр</arg_key><arg_value>значение</arg_value></tool_call>",
+        "",
+        "ПРИМЕРЫ ВЫЗОВОВ:",
+        "<tool_call>list_directory<arg_key>path</arg_key><arg_value>.</arg_value></tool_call>",
+        "<tool_call>read_file<arg_key>path</arg_key><arg_value>README.md</arg_value></tool_call>",
+        "<tool_call>get_current_datetime</tool_call>",
+    ],
+    "harmony": [
+        "ФОРМАТ ВЫЗОВА — harmony (gpt-oss), без текста вокруг:",
+        '<|channel|>commentary to=functions.имя_инструмента <|constrain|>json'
+        '<|message|>{"параметр": "значение"}<|call|>',
+        "",
+        "ПРИМЕРЫ ВЫЗОВОВ:",
+        '<|channel|>commentary to=functions.list_directory <|constrain|>json'
+        '<|message|>{"path": "."}<|call|>',
+        '<|channel|>commentary to=functions.read_file <|constrain|>json'
+        '<|message|>{"path": "README.md"}<|call|>',
+    ],
+}
 
 
 class _ThinkParser:
@@ -171,6 +224,8 @@ class LocalLLMClient:
         verbose: bool = False,
         params: "OptimizedParams | None" = None,
         is_thinking: bool = False,
+        tool_dialect: str = "",
+        force_tool_grammar: bool = False,
     ):
         from llama_cpp import Llama
 
@@ -207,6 +262,14 @@ class LocalLLMClient:
         # [UI-2025] thinking-модели (DeepSeek-R1-Distill / Qwen 3) отдают
         # reasoning в `<think>...</think>`. Для них включаем потоковый парсер.
         self.is_thinking = is_thinking
+
+        # [0.3] Диалект tool-calls. Явное значение из каталога приоритетнее
+        # эвристики по имени файла (Qwen3 → XML, GLM → glm45, gpt-oss → harmony).
+        self.tool_dialect = detect_dialect(tool_dialect, model_id=self.model_path.stem)
+        # [4.7.J] GBNF для tool_call включается только явно: грамматика
+        # заставляет модель всегда выдавать вызов и лишает её естественного
+        # текстового финала. По умолчанию — текстовый парсер диалекта.
+        self.force_tool_grammar = force_tool_grammar
 
         self._cancel_requested = False
         self._lock = threading.Lock()
@@ -290,12 +353,15 @@ class LocalLLMClient:
         options: Any | None = None,
         stream: bool = True,
         op_type: str | None = None,
+        grammar: str | Any | None = None,
+        json_schema: dict[str, Any] | None = None,
         **kwargs: Any,
     ) -> AsyncIterator[ChatChunk]:
         """Генерирует ответ через llama.cpp с построчным стримингом."""
         self.reset_cancel()
 
         chat_messages = self._prepare_messages(messages, tools, op_type=op_type)
+        grammar_obj = self._resolve_grammar(grammar, json_schema, tools, op_type)
 
         temperature = (
             _TEMPERATURE_BY_OP.get(op_type, _DEFAULT_TEMPERATURE) if op_type else _DEFAULT_TEMPERATURE
@@ -352,6 +418,7 @@ class LocalLLMClient:
                         top_p=0.8,
                         stream=True,
                         stop=["<|im_end|>", "<|im_start|>"],
+                        grammar=grammar_obj,
                     )
                     for chunk in response:
                         if self._cancel_requested:
@@ -630,24 +697,70 @@ class LocalLLMClient:
     # --- Tool-call parsing ---
 
     def _parse_tool_calls(self, text: str, tools: list[Any] | None = None) -> list[ToolCall]:
-        return extract_tool_calls(text, tools)
+        return extract_tool_calls(text, tools, dialect=getattr(self, "tool_dialect", ""))
+
+    def _resolve_grammar(
+        self,
+        grammar: str | Any | None,
+        json_schema: dict[str, Any] | None,
+        tools: list[Any] | None,
+        op_type: str | None,
+    ) -> Any | None:
+        """Создаёт `LlamaGrammar` для явного запроса или tool_call-диалекта json.
+
+        Явные ``grammar``/``json_schema`` (структурированные ответы
+        классификатора/планировщика) применяются всегда. Для ``tool_call``
+        грамматика включается только при ``force_tool_grammar`` и диалекте
+        ``json`` — нативные форматы обслуживает парсер, а не GBNF.
+        """
+        if grammar is None and json_schema is None:
+            if not (getattr(self, "force_tool_grammar", False) and tools and op_type == "tool_call"):
+                return None
+            if getattr(self, "tool_dialect", "json") != "json":
+                return None
+            try:
+                from llama_cpp import LlamaGrammar
+
+                from agents.gbnf import build_tool_call_grammar
+
+                text = build_tool_call_grammar(tools)
+                if not text:
+                    return None
+                return LlamaGrammar.from_string(text, verbose=False)
+            except Exception:
+                logger.exception("GBNF для tool_call не построен — fallback на текстовый парсер")
+                return None
+
+        try:
+            from llama_cpp import LlamaGrammar
+        except Exception:
+            logger.exception("llama_cpp недоступен: грамматика не применена")
+            return None
+
+        try:
+            if grammar is not None:
+                if isinstance(grammar, str):
+                    return LlamaGrammar.from_string(grammar, verbose=False)
+                return grammar
+            assert json_schema is not None
+            return LlamaGrammar.from_json_schema(
+                json.dumps(json_schema, ensure_ascii=False),
+                verbose=False,
+            )
+        except Exception:
+            logger.exception("Не удалось создать грамматику структурированного ответа")
+            return None
 
     # --- Инструкция для модели ---
 
     def _build_tool_instruction(self, tools: list[Any]) -> str:
-        """Формирует инструкцию по вызову инструментов."""
+        """Формирует инструкцию по вызову инструментов под диалект модели."""
+        dialect = getattr(self, "tool_dialect", "") or ""
+        dialect = dialect if dialect in _TOOL_FORMAT_BLOCKS else "json"
         lines = [
             "У тебя есть ИНСТРУМЕНТЫ. Не выдумывай данные — вызови инструмент и отвечай по его результату.",
             "",
-            "ФОРМАТ ВЫЗОВА — только JSON, без текста вокруг:",
-            '{"name": "имя_инструмента", "arguments": {"параметр": "значение"}}',
-            "",
-            "ПРИМЕРЫ ВЫЗОВОВ:",
-            '  {"name": "list_directory", "arguments": {"path": "."}}',
-            '  {"name": "read_file", "arguments": {"path": "README.md"}}',
-            '  {"name": "search_codebase", "arguments": {"query": "точка входа приложения"}}',
-            '  {"name": "get_weather", "arguments": {"city": "Москва"}}',
-            '  {"name": "get_current_datetime", "arguments": {}}',
+            *_TOOL_FORMAT_BLOCKS[dialect],
             "",
             "ВАЖНО ПРО AGENTS.md:",
             "  Если в проекте есть файл `AGENTS.md` — ПРОЧИТАЙ ЕГО ПЕРВЫМ. Это сводка от автора проекта.",
@@ -716,7 +829,7 @@ class LocalLLMClient:
         # [UI-2025] Qwen 3 — гибридная: reasoning включается/выключается
         # суффиксом в user-сообщении. Для tool_call / classify reasoning
         # вреден (замедляет, ломает JSON) — ставим /no_think.
-        if self.is_thinking and op_type in ("tool_call", "classify", "plan"):
+        if getattr(self, "is_thinking", False) and op_type in ("tool_call", "classify", "plan"):
             for msg in reversed(chat_messages):
                 if msg.get("role") == "user":
                     content = str(msg.get("content") or "")
@@ -826,6 +939,8 @@ class LocalLLMClient:
             messages=messages,
             stream=stream,
             op_type=op_type or ("synthesis" if temperature > 0.1 else "plan"),
+            grammar=grammar,
+            json_schema=json_schema,
         ):
             if chunk.content:
                 parts.append(chunk.content)

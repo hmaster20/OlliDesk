@@ -398,16 +398,17 @@ _DEFAULT_SLM_MODELS: list[dict] = [
         "id": "qwen3-4b-instruct-q4_k_m",
         "repo": "unsloth/Qwen3-4B-Instruct-2507-GGUF",
         "file": "Qwen3-4B-Instruct-2507-Q4_K_M.gguf",
-        "display_name": "Qwen 3 4B Instruct q4_k_m · быстрый reasoning",
+        "display_name": "Qwen 3 4B Instruct q4_k_m · быстрый",
         "size_mb": 2700,
         "tier": 1,
         "n_ctx": 32768,
-        "tags": ["chat", "reasoning"],
-        "is_thinking": True,
+        "tags": ["chat"],
+        "is_thinking": False,
+        "tool_dialect": "qwen3_xml",
         "description": (
-            "Qwen 3 с гибридным режимом размышлений. 4B — влезает в VRAM "
-            "частично (~5 tok/s). Формат <think>...</think> как у DeepSeek. "
-            "Хорош для быстрых итераций."
+            "Qwen3-2507 Instruct — non-thinking ветка: отвечает без <think>, "
+            "быстрее и стабильнее в tool-calling. 4B — влезает в VRAM "
+            "частично (~5 tok/s)."
         ),
     },
     {
@@ -418,11 +419,12 @@ _DEFAULT_SLM_MODELS: list[dict] = [
         "size_mb": 5000,
         "tier": 2,
         "n_ctx": 32768,
-        "tags": ["chat", "reasoning"],
-        "is_thinking": True,
+        "tags": ["chat"],
+        "is_thinking": False,
+        "tool_dialect": "qwen3_xml",
         "description": (
-            "8B с reasoning — как DeepSeek-7B, но от Qwen. Чуть лучше "
-            "следует инструкциям, чуть хуже «думает вслух». "
+            "Qwen3-2507 Instruct — non-thinking ветка. Чуть лучше следует "
+            "инструкциям, чем 4B, и стабильно вызывает инструменты. "
             "На 4 ГБ VRAM — CPU, ~2–4 tok/s."
         ),
     },
@@ -434,27 +436,33 @@ _DEFAULT_SLM_MODELS: list[dict] = [
         "size_mb": 9000,
         "tier": 3,
         "n_ctx": 32768,
-        "tags": ["chat", "reasoning"],
-        "is_thinking": True,
-        "description": ("14B Qwen 3 — только CPU на T1200, ~1–2 tok/s. Reasoning заметно глубже 8B."),
+        "tags": ["chat"],
+        "is_thinking": False,
+        "tool_dialect": "qwen3_xml",
+        "description": (
+            "Qwen3-2507 Instruct — non-thinking ветка, только CPU на T1200, "
+            "~1–2 tok/s. Заметно лучше держит сложные инструкции, чем 8B."
+        ),
         "recommended_profile": "research",
     },
     {
         "id": "qwen3-30b-a3b-instruct-q4_k_m",
         "repo": "unsloth/Qwen3-30B-A3B-Instruct-2507-GGUF",
         "file": "Qwen3-30B-A3B-Instruct-2507-Q4_K_M.gguf",
-        "display_name": "Qwen 3 30B-A3B (MoE) q4_k_m · reasoning в MoE",
+        "display_name": "Qwen 3 30B-A3B (MoE) q4_k_m · tool-calls",
         "size_mb": 18500,
         "tier": 4,
         "n_ctx": 32768,
-        "tags": ["chat", "reasoning", "moE"],
+        "tags": ["chat", "moE"],
         "moe": True,
         "active_params_b": 3.3,
-        "is_thinking": True,
+        "is_thinking": False,
+        "tool_dialect": "qwen3_xml",
         "description": (
-            "MoE-модель: 30B весов, ~3.3B активных на токен. Reasoning "
-            "уровня 14B–30B, скорость на CPU как у 7B (~3–5 tok/s). "
-            "Лучший компромисс для T1200, если RAM ≥ 32 ГБ."
+            "MoE-модель: 30B весов, ~3.3B активных на токен. "
+            "Instruct-2507 — non-thinking: не тратит токены на <think> и "
+            "нативно вызывает инструменты в XML-формате Qwen3. "
+            "Скорость на CPU как у 7B (~3–5 tok/s)."
         ),
         "recommended_profile": "research",
     },

@@ -300,8 +300,10 @@ profile → session → config → decorator**. `explain_policy` — пошаг�
 | `agents/verifier.py` | Проверка финального ответа против графа и evidence: пути, символы, пустые блоки, повторы, `unsupported_claims`; `VerifyResult`, `verify()`. **10.4**: подключён в обычный `AgentLoop` (`_verify_and_maybe_regen`) |
 | `agents/history_compactor.py` | Сжатие истории при >80 % окна контекста (порог из `compactor_threshold(num_ctx)`: 0.75 / 0.80 / 0.90). Три ступени: reasoning → tool-результаты → старейшие реплики. `messages_tokens` учитывает `reasoning_content`. **4.2**: `hot_window_tokens=...` не режет горячее окно |
 | `agents/tool_registry.py` | `@tool`-декоратор с `is_mutating`/`category`/`capabilities`/`timeout_s`/`max_output_chars`/`idempotent`; JSON Schema из type hints; `ToolRegistry.execute()`, `get_spec`/`try_get_spec`/`get_all_specs`, `register_spec` (для MCP). **2.6**: `ToolSpec` — immutable dataclass с `capabilities: frozenset[str]`. **2.7**: `get_effective_policy(...)` → `EffectivePolicy`; `execute` уважает `effective_policy.allowed`. `ErrorCategory` + `ToolResult.error_category`; таймаут через `asyncio.wait_for`; sync-инструменты через `asyncio.to_thread`; `ToolResult.metadata` для diff-карточки; **10.9**: `metadata.snapshot_id` |
-| `agents/tool_call_parser.py` | Извлечение текстовых tool-call (JSON + `name(arg)` / `name(key=value)` / `Action:`). Позиционные аргументы по схеме (`schema_param_names`). Общий для `AgentLoop` и `LocalLLMClient` |
-| `agents/tool_grammar.py` | `parse_tool_call()`, `looks_like_ascii_junk()`, `should_fallback()` |
+| `agents/tool_call_parser.py` | Извлечение текстовых tool-call (JSON + `name(arg)` / `name(key=value)` / `Action:`). Позиционные аргументы по схеме (`schema_param_names`). Общий для `AgentLoop` и `LocalLLMClient`. **0.3**: `extract_tool_calls(text, tools, dialect=...)` сначала пробует нативные диалекты |
+| `agents/tool_dialects.py` | **0.3** Диалекты tool-calls локальных моделей: `json` / `qwen3_xml` / `glm45` / `harmony`. `detect_dialect(explicit, model_id, repo, arch, tags)`, `extract_dialect_calls`, `extract_native_calls`. Парсеры не бросают исключений |
+| `agents/gbnf.py` | **4.7.J** JSON Schema → GBNF без `llama_cpp`: `json_schema_to_gbnf`, `build_tool_call_grammar` |
+| `agents/tool_grammar.py` | `parse_tool_call(text, tools, dialect=...)`, `looks_like_ascii_junk()`, `should_fallback()` |
 | `agents/context_loader.py` | Загрузка `AGENTS.md`: `<project>/AGENTS.md` → `<project>/.ollidesk/AGENTS.md` → `~/.ollidesk/AGENTS.md` |
 | `agents/slm_optimizer.py` | `OptimizedParams`, `optimize(..., n_ctx_hint=...)`: VRAM-first, fallback VRAM+RAM, `budget_by_ram`, `kv_cache_type`, `flash_attn`, CPU-only без жёсткого cap 8192 (берётся `min(n_ctx_hint, budget_by_ram)`) |
 | `agents/slm_selector.py` | `select_best_model()`, `select_pair()`, `select_pair_park(hw=None)`, `select_park(profile_park_roles, hw) -> dict[Role, SLMModelInfo]`, `select_coder(profile_coder_models)`. Явный выбор planner/analyst/coder из конфига; guard против одинаковой модели на две роли; автовыбор по тегам |
@@ -1064,3 +1066,10 @@ uv run pytest --cov=agents --cov=core --cov=fs --cov=state --cov=tools --cov=ui 
     Если правишь код в области, упомянутой в плане, сверяйся
     с текущим разделом и обновляй статус (`[ ]` → `[x]`). Пункты, помеченные как
     `[план X.Y]`, ещё не реализованы — не считай их доступными в коде.
+40. **Диалекты tool-calls и GBNF (0.3 / 4.7.J).** `LocalLLMClient` получает диалект из
+    `SLMModelInfo.tool_dialect` (или эвристикой `detect_dialect`), формирует под него
+    инструкцию и парсит вызовы через `agents/tool_dialects.py`. GBNF (`agents/gbnf.py`)
+    применяется **только** к `json`-диалекту и только opt-in (`force_tool_grammar=True`):
+    грамматика, форсирующая вызов, лишает модель естественного текстового финиша.
+    Явные `grammar`/`json_schema` в `generate()` применяются всегда. Qwen3-2507 в
+    `_DEFAULT_SLM_MODELS` — `is_thinking=False` (non-thinking ветка).

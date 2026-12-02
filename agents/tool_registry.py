@@ -457,6 +457,35 @@ class ToolRegistry:
             result.append(ToolSchema(function=meta["schema"]))
         return result
 
+    def get_gbnf_grammar(self, tool_name: str) -> str:
+        """GBNF-грамматика JSON-вызова одного инструмента (4.7.J).
+
+        Грамматика фиксирует ``name`` и схему ``arguments``, поэтому модель
+        физически не может выдать невалидный JSON. Предназначена только для
+        ``json``-диалекта: нативные XML/harmony обслуживает
+        ``agents/tool_dialects.py``.
+
+        Args:
+            tool_name: Имя зарегистрированного инструмента.
+
+        Returns:
+            Текст GBNF для ``LlamaGrammar.from_string``.
+
+        Raises:
+            KeyError: Если инструмент не зарегистрирован.
+        """
+        from agents.gbnf import build_tool_call_grammar
+
+        return build_tool_call_grammar([self.get_spec(tool_name).schema])
+
+    def get_tool_call_grammar(self, tool_names: list[str] | None = None) -> str:
+        """GBNF-грамматика для набора инструментов (альтернативы по имени)."""
+        from agents.gbnf import build_tool_call_grammar
+
+        names = tool_names if tool_names is not None else list(self._specs)
+        schemas = [self._specs[name].schema for name in names if name in self._specs]
+        return build_tool_call_grammar(schemas)
+
     def get_policy(self, tool_name: str) -> ToolPolicy:
         """Возвращает политику выполнения инструмента."""
         meta = self._tools.get(tool_name)
