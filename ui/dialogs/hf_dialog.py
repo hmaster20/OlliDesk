@@ -37,7 +37,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from agents.download_slm import get_file_status, is_model_installed
+from agents.download_slm import _hf_path_parts, get_file_status, is_model_installed
 from agents.hf_search import (
     HFModel,
     HFModelDetails,
@@ -323,7 +323,7 @@ class HFDialog(QDialog):
             # [UI-2025] ✅ если из этого repo уже что-то скачано.
             installed_marker = ""
             for info in self._known_models:
-                if info.repo == m.repo_id and is_model_installed(info.file):
+                if info.repo == m.repo_id and is_model_installed(info.file, repo_id=info.repo):
                     installed_marker = "✅ "
                     break
             item = QListWidgetItem(
@@ -378,13 +378,17 @@ class HFDialog(QDialog):
             self.files_table.setItem(i, 1, QTableWidgetItem(f.size_human))
 
             # [UI-2025] Статус: ✅ уже скачана / ⚠️ битый / ⬇️ отсутствует.
-            # Передаём размер файла — чтобы недокачанный не считался «установленным».
-            status = get_file_status(f.filename, declared_size_mb=f.size_mb)
+            # Передаём repo и размер файла — чтобы недокачанный не считался «установленным».
+            status = get_file_status(
+                f.filename,
+                declared_size_mb=f.size_mb,
+                repo_id=self._current_details.repo_id,
+            )
             if status == "installed":
                 status_item = QTableWidgetItem("✅ Скачана")
                 status_item.setForeground(QColor("#98c379"))
                 status_item.setToolTip(
-                    f"Модель уже на диске (~/.ollidesk/models/{f.filename}). "
+                    f"Модель уже на диске ({self._current_details.repo_id}/{f.filename}). "
                     f"Можно перекачать — кнопка спросит подтверждение."
                 )
             elif status == "broken":
@@ -423,7 +427,11 @@ class HFDialog(QDialog):
         f = self._current_details.gguf_files[row]
 
         # [UI-2025] Подтверждение при перекачке.
-        status = get_file_status(f.filename, declared_size_mb=f.size_mb)
+        status = get_file_status(
+            f.filename,
+            declared_size_mb=f.size_mb,
+            repo_id=self._current_details.repo_id,
+        )
         if status == "installed":
             reply = QMessageBox.question(
                 self,
@@ -449,9 +457,11 @@ class HFDialog(QDialog):
             self._current_details.pipeline_tag,
             self._current_details.repo_id,
         )
+        repo_subdir, filename = _hf_path_parts(f.filename)
         payload = {
             "repo_id": self._current_details.repo_id,
-            "filename": f.filename,
+            "filename": filename,
+            "repo_subdir": repo_subdir,
             "tags": tags,
         }
         self.download_requested.emit(payload)
@@ -467,12 +477,14 @@ class HFDialog(QDialog):
         tags = detect_tags(
             self._current_details.tags, self._current_details.pipeline_tag, self._current_details.repo_id
         )
+        repo_subdir, filename = _hf_path_parts(f.filename)
         payload = {
             "repo_id": self._current_details.repo_id,
-            "filename": f.filename,
+            "filename": filename,
+            "repo_subdir": repo_subdir,
             "size_mb": f.size_mb,
             "tags": tags,
-            "display_name": f"{self._current_details.repo_id.split('/')[-1]} ({f.filename.removesuffix('.gguf')})",
+            "display_name": f"{self._current_details.repo_id.split('/')[-1]} ({filename.removesuffix('.gguf')})",
             "description": self._current_details.description[:500],
         }
         self.add_to_catalog_requested.emit(payload)

@@ -32,6 +32,8 @@ from PySide6.QtWidgets import (
     QWizard,
     QWizardPage,
 )
+
+from agents.download_slm import detect_lmstudio_models_dir
 from core.config import AppConfig, SLMConfig, save_config
 from core.utils import get_app_data_dir, set_app_data_dir
 
@@ -126,6 +128,11 @@ class SetupWizard(QWizard):
         self._selected_theme: str = "dark"
         self._data_dir: Path = get_app_data_dir()
         self._models_dir: Path = self._data_dir / "models"
+        # 4.9: если на машине уже стоит LM Studio — используем её каталог,
+        # чтобы модели были видны в обеих программах без копирования.
+        detected = detect_lmstudio_models_dir()
+        if detected is not None:
+            self._models_dir = detected
         self._selected_backend: str = "local_slm"
         self._ollama_url: str = "http://localhost:11434"
 
@@ -479,7 +486,8 @@ class DataLocationPage(QWizardPage):
         super().__init__()
         self.wizard_ref = wizard
         # Пока пользователь не трогал каталог моделей — он следует за каталогом данных.
-        self._models_manual = False
+        # Автодетект LM Studio считается явным выбором и не перезаписывается.
+        self._models_manual = wizard._models_dir != wizard._data_dir / "models"
 
         self.setTitle("Расположение данных")
         self.setSubTitle("Где OlliDesk хранит настройки, журналы, ChromaDB и модели.")
@@ -513,7 +521,12 @@ class DataLocationPage(QWizardPage):
         self.models_pill = DiskFreePill()
         models_row.addWidget(self.models_pill)
         layout.addLayout(models_row)
-        layout.addWidget(QLabel("Сюда скачиваются локальные модели (.gguf)."))
+        layout.addWidget(
+            QLabel(
+                "Сюда скачиваются локальные модели (.gguf) в раскладке "
+                "<b>&lt;издатель&gt;/&lt;репозиторий&gt;/&lt;файл&gt;</b>, совместимой с LM Studio."
+            )
+        )
 
         # Динамическое предупреждение: < 20 ГБ на диске моделей.
         self.models_warn = QLabel()

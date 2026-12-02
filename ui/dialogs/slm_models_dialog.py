@@ -26,14 +26,21 @@ from PySide6.QtWidgets import (
 )
 
 from agents.download_slm import (
+    EMBED_MODEL_REPO,
+    _hf_path_parts,
     compute_sha256,
     delete_model,
+    detect_lmstudio_models_dir,
     fetch_expected_sha256,
     get_file_status,
     get_local_size_mb,
     get_model_path,
     get_models_dir,
+    import_lmstudio_models,
     is_model_installed,
+    migrate_models_to_lmstudio_layout,
+    partial_marker_exists,
+    reset_models_dir_cache,
 )
 from core.config import AppConfig, SLMModelInfo, save_config
 from core.slm_models_io import save_slm_models
@@ -119,6 +126,7 @@ class _DownloadThread(QThread):
                 self.info.file,
                 progress_cb=cb,
                 verify_sha256=None,
+                repo_subdir=self.info.repo_subdir,
             )
             self.sig_finished.emit(self.info.id, True)
         except Exception as e:
@@ -154,10 +162,10 @@ class _VerifyAllThread(QThread):
             for i, m in enumerate(self._models):
                 self.progress.emit(i + 1, total, m.id)
 
-                status = get_file_status(m.file)
+                status = get_file_status(m.file, repo_id=m.repo)
                 size_mb = 0
                 try:
-                    size_mb = get_local_size_mb(m.file)
+                    size_mb = get_local_size_mb(m.file, repo_id=m.repo)
                 except Exception:
                     size_mb = 0
 
@@ -166,7 +174,7 @@ class _VerifyAllThread(QThread):
                 error = ""
 
                 if status == "installed" and self._verify_sha256:
-                    path = get_model_path(m.file)
+                    path = get_model_path(m.file, repo_id=m.repo)
                     if path is not None:
                         try:
                             actual_sha = compute_sha256(path)
@@ -174,7 +182,10 @@ class _VerifyAllThread(QThread):
                             error = f"read: {e}"
                             status = "ok" if m.verification_status == "ok" else "size_ok"
                         else:
-                            exp = fetch_expected_sha256(m.repo, m.file)
+                            # 4.9: HF-сверка — только для скачек OlliDesk.
+                            exp = "" if m.origin == "local" else fetch_expected_sha256(
+                                m.repo, m.file, m.repo_subdir
+                            )
                             if exp:
                                 expected_sha = exp
                                 if actual_sha != exp:
@@ -383,6 +394,20 @@ class SLMModelsDialog(QDialog):
         self.hf_search_btn.clicked.connect(self._open_hf_dialog)
         btn_layout.addWidget(self.hf_search_btn)
 
+        self.import_lmstudio_btn = QPushButton("📥 Импорт LM Studio")
+        self.import_lmstudio_btn.setToolTip(
+            "Добавить модели из общего каталога LM Studio в каталог OlliDesk."
+        )
+        self.import_lmstudio_btn.clicked.connect(self._on_import_lmstudio)
+        btn_layout.addWidget(self.import_lmstudio_btn)
+
+        self.migrate_layout_btn = QPushButton("🔄 В раскладку LM Studio")
+        self.migrate_layout_btn.setToolTip(
+            "Перенести плоские файлы каталога в models/<издатель>/<репозиторий>."
+        )
+        self.migrate_layout_btn.clicked.connect(self._on_migrate_layout)
+        btn_layout.addWidget(self.migrate_layout_btn)
+
         # [UI-2025] Проверка всех моделей (Этап 3.1).
         self.verify_all_btn = QPushButton("🔍 Проверить все модели")
         self.verify_all_btn.setToolTip(
@@ -418,8 +443,6 @@ class SLMModelsDialog(QDialog):
         """Заполняет таблицу с учетом статусов скачивания и очереди."""
         self.table.setSortingEnabled(False)
         self.table.setRowCount(0)
-
-        from agents.download_slm import is_model_installed
 
         def _sort_key(m: SLMModelInfo) -> tuple[int, int, str]:
             active = 0 if m.id == self.config.slm.selected_model else 1
@@ -500,21 +523,7 @@ class SLMModelsDialog(QDialog):
             status_item.setTextAlignment(Qt.AlignmentFlag.AlignCenter)
             tip_parts: list[str] = []
             if file_status == "broken":
-                # Уточняем причину: маркер .partial или размер.
-                from agents.download_slm import (
-                    _detect_parts_from_local,
-                    _partial_path_for_file,
-                    _partial_path_for_split,
-                )
-
-                stem = m.file.removesuffix(".gguf")
-                is_split = _detect_parts_from_local(m.file, get_models_dir()) > 1
-                has_partial = (
-                    _partial_path_for_split(stem, get_models_dir()).exists()
-                    if is_split
-                    else _partial_path_for_file(get_models_dir() / m.file).exists()
-                )
-                if has_partial:
+                if partial_marker_exists(m.file, repo_id=m.repo):
                     tip_parts.append(
                         "⏸ Скачивание прервано (маркер .partial на диске).\n"
                         "Нажмите «⬇️ Перекачать» — скачивание продолжится "
@@ -556,7 +565,7 @@ class SLMModelsDialog(QDialog):
             self.table.setItem(row, 7, roles_item)
 
             # 9. На диске
-            real_size_item = QTableWidgetItem(self._real_size_str(m.file))
+            real_size_item = QTableWidgetItem(self._real_size_str(m))
             real_size_item.setTextAlignment(Qt.AlignmentFlag.AlignCenter)
             self.table.setItem(row, 8, real_size_item)
 
@@ -574,7 +583,9 @@ class SLMModelsDialog(QDialog):
 
         # Embed-модель
         embed_file = self.config.slm.embed_model_file
-        embed_installed = is_model_installed(embed_file)
+        embed_installed = is_model_installed(
+            embed_file, repo_id=self.config.slm.embed_model_repo or EMBED_MODEL_REPO
+        )
         self.embed_label.setText(
             f"📎 {embed_file} — {'✅ установлена' if embed_installed else '⬇️ не скачана'}"
         )
@@ -584,8 +595,6 @@ class SLMModelsDialog(QDialog):
 
     def _update_models_dir_label(self) -> None:
         """Показывает текущий каталог моделей и его размер в МБ."""
-        from agents.download_slm import get_models_dir
-
         try:
             d = get_models_dir()
         except Exception as e:
@@ -595,7 +604,7 @@ class SLMModelsDialog(QDialog):
         size_mb = 0
         count = 0
         try:
-            for f in d.iterdir():
+            for f in d.rglob("*"):
                 if f.is_file() and f.suffix.lower() in (".gguf", ".partial"):
                     with contextlib.suppress(OSError):
                         size_mb += f.stat().st_size // (1024 * 1024)
@@ -618,7 +627,7 @@ class SLMModelsDialog(QDialog):
 
         from PySide6.QtWidgets import QApplication, QFileDialog
 
-        from agents.download_slm import get_models_dir, reset_models_dir_cache
+        from agents.download_slm import reset_models_dir_cache
 
         current = get_models_dir()
 
@@ -659,7 +668,7 @@ class SLMModelsDialog(QDialog):
 
         # --- Считаем объём текущей папки ---
         try:
-            current_files = [f for f in current.iterdir() if f.is_file()]
+            current_files = [f for f in current.rglob("*") if f.is_file()]
             total_size = sum(f.stat().st_size for f in current_files)
         except OSError as e:
             QMessageBox.warning(self, "Ошибка", f"Не удалось прочитать текущую папку:\n{e}")
@@ -668,7 +677,9 @@ class SLMModelsDialog(QDialog):
         # --- Проверяем, что в новой папке нет .gguf ---
         try:
             new_dir.mkdir(parents=True, exist_ok=True)
-            existing_models = [f for f in new_dir.iterdir() if f.is_file() and f.suffix.lower() == ".gguf"]
+            existing_models = [
+                f for f in new_dir.rglob("*.gguf") if f.is_file()
+            ]
         except OSError as e:
             QMessageBox.warning(self, "Ошибка", f"Не удалось создать/проверить новую папку:\n{e}")
             return
@@ -840,7 +851,7 @@ class SLMModelsDialog(QDialog):
         from PySide6.QtWidgets import QApplication, QProgressDialog
 
         try:
-            files = [f for f in src.iterdir() if f.is_file()]
+            files = [f for f in src.rglob("*") if f.is_file()]
         except OSError as e:
             return 0, [f"чтение {src}: {e}"]
 
@@ -868,10 +879,11 @@ class SLMModelsDialog(QDialog):
             QApplication.processEvents()
 
             try:
-                target = dst / f.name
+                target = dst / f.relative_to(src)
                 if target.exists():
-                    errors.append(f"{f.name}: уже существует в целевой папке")
+                    errors.append(f"{f.relative_to(src)}: уже существует в целевой папке")
                     continue
+                target.parent.mkdir(parents=True, exist_ok=True)
                 shutil.move(str(f), str(target))
                 moved += 1
             except Exception as e:
@@ -885,22 +897,20 @@ class SLMModelsDialog(QDialog):
 
         return moved, errors
 
-    def _real_size_str(self, filename: str) -> str:
-        """Реальный размер на диске. Не ходит в HF."""
-        from agents.download_slm import get_local_size_mb
-
-        target_dir = get_models_dir()
-        merged = target_dir / filename
-        if merged.exists():
-            size = get_local_size_mb(filename)
+    def _real_size_str(self, info: SLMModelInfo) -> str:
+        """Реальный размер на диске (вложенная или legacy-раскладка). Не ходит в HF."""
+        path = get_model_path(info.file, repo_id=info.repo)
+        if path is None:
+            return "—"
+        size = get_local_size_mb(info.file, repo_id=info.repo)
+        if "-of-" not in path.name:
             return f"{size} МБ" if size > 0 else "—"
 
-        stem = filename.removesuffix(".gguf")
-        parts = sorted(target_dir.glob(f"{stem}-*-of-*.gguf"))
+        stem = path.name.split("-00001-of-")[0]
+        parts = sorted(p for p in path.parent.glob(f"{stem}-*-of-*.gguf") if p.is_file())
         if not parts:
             return "—"
-        total = sum(p.stat().st_size for p in parts)
-        return f"{total // (1024 * 1024)} МБ ({len(parts)} частей)"
+        return f"{size} МБ ({len(parts)} частей)"
 
     # ---------- helpers ----------
 
@@ -911,7 +921,7 @@ class SLMModelsDialog(QDialog):
         Передаёт `declared_size_mb` в `get_file_status`, чтобы недокачанный
         файл (обрыв на 15%) считался «битым», а не «установленным».
         """
-        return get_file_status(info.file, declared_size_mb=info.size_mb)
+        return get_file_status(info.file, declared_size_mb=info.size_mb, repo_id=info.repo)
 
     def _current_model_info(self) -> SLMModelInfo | None:
         row = self.table.currentRow()
@@ -956,20 +966,7 @@ class SLMModelsDialog(QDialog):
             self.download_btn.setEnabled(False)
         elif file_status == "broken":
             # [UI-2025] Если есть маркер .partial — resume, иначе перекачка.
-            from agents.download_slm import (
-                _detect_parts_from_local,
-                _partial_path_for_file,
-                _partial_path_for_split,
-            )
-
-            stem = info.file.removesuffix(".gguf")
-            is_split = _detect_parts_from_local(info.file, get_models_dir()) > 1
-            has_partial = (
-                _partial_path_for_split(stem, get_models_dir()).exists()
-                if is_split
-                else _partial_path_for_file(get_models_dir() / info.file).exists()
-            )
-            if has_partial:
+            if partial_marker_exists(info.file, repo_id=info.repo):
                 self.download_btn.setText("▶ Продолжить")
                 self.download_btn.setToolTip("Скачивание прервано. Продолжить с места обрыва (Range-запрос).")
             else:
@@ -1121,7 +1118,9 @@ class SLMModelsDialog(QDialog):
 
         # Модели для проверки: только те, что есть на диске (installed/broken).
         candidates = [
-            m for m in self.config.slm.get_chat_models() if get_file_status(m.file) in ("installed", "broken")
+            m
+            for m in self.config.slm.get_chat_models()
+            if get_file_status(m.file, repo_id=m.repo) in ("installed", "broken")
         ]
         if not candidates:
             QMessageBox.information(self, "Нечего проверять", "Нет скачанных моделей для проверки.")
@@ -1143,7 +1142,7 @@ class SLMModelsDialog(QDialog):
             return
 
         if verify_sha256:
-            total_mb = sum(get_local_size_mb(m.file) for m in candidates)
+            total_mb = sum(get_local_size_mb(m.file, repo_id=m.repo) for m in candidates)
             reply = QMessageBox.question(
                 self,
                 "Полная проверка",
@@ -1243,13 +1242,13 @@ class SLMModelsDialog(QDialog):
         self._populate()
 
     @Slot(object)
-    def _on_verify_delete_broken(self, filenames: list) -> None:
-        """Из отчёта: удалить битые файлы без перекачки."""
-        for fname in filenames:
+    def _on_verify_delete_broken(self, models: list) -> None:
+        """Из отчёта: удалить битые файлы без перекачки (только свои записи)."""
+        for info in models:
             try:
-                delete_model(fname)
+                delete_model(info.file, repo_id=info.repo)
             except Exception:
-                logger.debug(f"Не удалось удалить {fname}", exc_info=True)
+                logger.debug(f"Не удалось удалить {info.file}", exc_info=True)
         self._populate()
 
     def _on_download_clicked(self):
@@ -1268,20 +1267,7 @@ class SLMModelsDialog(QDialog):
         # маркер .partial. Если маркера нет — удалить и скачать заново.
         file_status = self._status_for(info)
         if file_status == "broken":
-            from agents.download_slm import (
-                _detect_parts_from_local,
-                _partial_path_for_file,
-                _partial_path_for_split,
-            )
-
-            stem = info.file.removesuffix(".gguf")
-            is_split = _detect_parts_from_local(info.file, get_models_dir()) > 1
-            has_partial = (
-                _partial_path_for_split(stem, get_models_dir()).exists()
-                if is_split
-                else _partial_path_for_file(get_models_dir() / info.file).exists()
-            )
-            if has_partial:
+            if partial_marker_exists(info.file, repo_id=info.repo):
                 reply = QMessageBox.question(
                     self,
                     "Продолжить скачивание?",
@@ -1480,6 +1466,90 @@ class SLMModelsDialog(QDialog):
             self.status_label.setText(f"✅ Активная модель: {info.display_name}")
 
     @Slot()
+    def _on_import_lmstudio(self) -> None:
+        """[4.9] Импортирует модели из каталога LM Studio."""
+        from PySide6.QtWidgets import QFileDialog
+
+        detected = detect_lmstudio_models_dir()
+        folder = QFileDialog.getExistingDirectory(
+            self,
+            "Каталог моделей LM Studio",
+            str(detected or Path.home()),
+            QFileDialog.Option.ShowDirsOnly,
+        )
+        if not folder:
+            return
+
+        result = import_lmstudio_models(
+            Path(folder), known_models=self.config.slm.available_models
+        )
+        if not result.models:
+            detail = "\n".join(result.skipped[:3])
+            QMessageBox.information(
+                self,
+                "Импорт LM Studio",
+                "Новых моделей не найдено.\n" + (f"Причины:\n{detail}" if detail else ""),
+            )
+            return
+
+        self.config.slm.available_models.extend(result.models)
+        # 4.9: импортированный каталог становится рабочим — иначе резолвер
+        # будет искать модели в старой папке и не найдёт их.
+        self.config.slm.models_dir = str(Path(folder))
+        reset_models_dir_cache()
+        try:
+            save_config(self.config)
+            save_slm_models(self.config.slm.available_models)
+        except Exception as e:
+            logger.exception("Не удалось сохранить импортированные модели")
+            QMessageBox.warning(self, "Ошибка", f"Модели импортированы, но не сохранены:\n{e}")
+        self._changed = True
+        self._populate()
+        QMessageBox.information(
+            self,
+            "Импорт LM Studio",
+            f"Добавлено моделей: {len(result.models)}.\n"
+            f"Каталог моделей: {folder}.\n"
+            "Файлы остаются на месте — каталог указывает на них.",
+        )
+
+    @Slot()
+    def _on_migrate_layout(self) -> None:
+        """[4.9] Переносит плоские файлы в раскладку LM Studio."""
+        reply = QMessageBox.question(
+            self,
+            "Перенос в раскладку LM Studio",
+            "Плоские файлы каталога моделей будут перенесены в\n"
+            "<издатель>/<репозиторий>/<файл>.\n\n"
+            "Чужие файлы и временные файлы LM Studio не трогаются.\n"
+            "Продолжить?",
+            QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+        )
+        if reply != QMessageBox.StandardButton.Yes:
+            return
+
+        result = migrate_models_to_lmstudio_layout(self.config.slm.available_models)
+        by_id = {m.id: m for m in result.models}
+        for i, model in enumerate(self.config.slm.available_models):
+            if model.id in by_id:
+                self.config.slm.available_models[i] = by_id[model.id]
+
+        if result.moved or result.warnings or result.errors:
+            try:
+                save_config(self.config)
+                save_slm_models(self.config.slm.available_models)
+            except Exception as e:
+                logger.exception("Не удалось сохранить каталог после миграции")
+                QMessageBox.warning(self, "Ошибка", f"Файлы перенесены, но каталог не сохранён:\n{e}")
+            self._changed = True
+            self._populate()
+
+        details = [f"Перенесено файлов: {len(result.moved)}"]
+        details.extend(result.warnings[:3])
+        details.extend(result.errors[:3])
+        QMessageBox.information(self, "Миграция завершена", "\n".join(details))
+
+    @Slot()
     def _open_hf_dialog(self) -> None:
         """[9.3.1] Открывает диалог поиска на HuggingFace.
 
@@ -1504,6 +1574,8 @@ class SLMModelsDialog(QDialog):
         filename = str(payload.get("filename") or "").strip()
         if not repo_id or not filename:
             return
+        derived_subdir, filename = _hf_path_parts(filename)
+        repo_subdir = str(payload.get("repo_subdir") or derived_subdir).strip("/")
 
         base_id = (
             re.sub(r"[^a-z0-9._-]+", "-", filename.removesuffix(".gguf").lower()).strip("-") or "custom-model"
@@ -1523,6 +1595,8 @@ class SLMModelsDialog(QDialog):
             id=model_id,
             repo=repo_id,
             file=filename,
+            repo_subdir=repo_subdir,
+            origin="hf",
             display_name=str(payload.get("display_name") or filename.removesuffix(".gguf")),
             size_mb=int(payload.get("size_mb") or 0),
             kind="chat",
@@ -1553,6 +1627,7 @@ class SLMModelsDialog(QDialog):
         filename = str(payload.get("filename") or "").strip()
         if not repo_id or not filename:
             return
+        _, filename = _hf_path_parts(filename)
 
         # 1. Проверяем, есть ли уже в каталоге.
         existing = next(
@@ -1595,6 +1670,7 @@ class SLMModelsDialog(QDialog):
         file, ok = QInputDialog.getText(self, "Своя модель", "Имя файла (.gguf):")
         if not ok or not file.strip() or not file.lower().endswith(".gguf"):
             return
+        derived_subdir, file = _hf_path_parts(file.strip())
         display_name, ok = QInputDialog.getText(self, "Своя модель", "Имя:", text=file.removesuffix(".gguf"))
         if not ok or not display_name.strip():
             return
@@ -1609,7 +1685,13 @@ class SLMModelsDialog(QDialog):
             suffix += 1
 
         new_info = SLMModelInfo(
-            id=model_id, repo=repo.strip(), file=file.strip(), display_name=display_name.strip(), kind="chat"
+            id=model_id,
+            repo=repo.strip(),
+            file=file,
+            repo_subdir=derived_subdir,
+            origin="hf",
+            display_name=display_name.strip(),
+            kind="chat",
         )
         self.config.slm.available_models.append(new_info)
         save_config(self.config)

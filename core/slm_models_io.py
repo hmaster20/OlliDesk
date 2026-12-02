@@ -9,10 +9,10 @@ import yaml
 from loguru import logger
 from pydantic import ValidationError
 
-from core.config import SLMModelInfo
+from core.config import SLMModelInfo, merge_model_overrides
 from core.utils import get_app_data_dir
 
-SCHEMA_VERSION: int = 1
+SCHEMA_VERSION: int = 2
 FILENAME: str = "slm_models.yaml"
 
 
@@ -21,18 +21,8 @@ def _default_path() -> Path:
     return get_app_data_dir() / FILENAME
 
 
-def load_slm_models(path: Path | None = None) -> list[SLMModelInfo] | None:
-    """Читает каталог моделей из YAML.
-
-    Args:
-        path: Явный путь (по умолчанию ~/.ollidesk/slm_models.yaml).
-
-    Returns:
-        Список моделей или None, если файла нет.
-
-    Raises:
-        ValueError: Если YAML синтаксически битый.
-    """
+def _read_catalog(path: Path | None = None) -> tuple[int, dict[str, Any]] | None:
+    """Читает сырой YAML каталога вместе с версией схемы."""
     p = path or _default_path()
     if not p.exists():
         return None
@@ -44,25 +34,62 @@ def load_slm_models(path: Path | None = None) -> list[SLMModelInfo] | None:
     if not isinstance(data, dict):
         raise ValueError(f"Ожидался dict, получено {type(data).__name__} в {p}")
 
-    version = int(data.get("schema_version", 0))
+    try:
+        version = int(data.get("schema_version", 0))
+    except (TypeError, ValueError):
+        logger.warning("slm_models.yaml: некорректная schema_version, считаю равной 0")
+        version = 0
     if version > SCHEMA_VERSION:
         logger.warning(
             f"slm_models.yaml: schema_version={version} > "
             f"поддерживаемой {SCHEMA_VERSION}. Пробую прочитать как есть."
         )
+    elif version < SCHEMA_VERSION:
+        logger.info(
+            f"slm_models.yaml: миграция схемы {version} → {SCHEMA_VERSION} "
+            "при следующей записи каталога"
+        )
+    return version, data
+
+
+def load_slm_models(path: Path | None = None) -> list[SLMModelInfo] | None:
+    """Читает каталог моделей из YAML (схемы v1 и v2).
+
+    Args:
+        path: Явный путь (по умолчанию ~/.ollidesk/slm_models.yaml).
+
+    Returns:
+        Список моделей или None, если файла нет.
+
+    Raises:
+        ValueError: Если YAML синтаксически битый.
+    """
+    raw = _read_catalog(path)
+    if raw is None:
+        return None
+    _, data = raw
 
     raw_models = data.get("models") or []
     if not isinstance(raw_models, list):
         raise ValueError(f"'models' должен быть списком, получено {type(raw_models).__name__}")
 
     models: list[SLMModelInfo] = []
-    for raw in raw_models:
+    for item in raw_models:
         try:
-            models.append(SLMModelInfo(**raw))
+            models.append(SLMModelInfo(**item))
         except (ValidationError, TypeError) as e:
-            logger.warning(f"slm_models.yaml: пропускаю невалидную запись {raw!r}: {e}")
+            logger.warning(f"slm_models.yaml: пропускаю невалидную запись {item!r}: {e}")
+    p = path or _default_path()
     logger.debug(f"slm_models.yaml: загружено {len(models)} моделей из {p}")
     return models
+
+
+def _catalog_payload(models: list[SLMModelInfo]) -> dict[str, Any]:
+    """Сериализуемое представление каталога для записи и сравнения."""
+    return {
+        "schema_version": SCHEMA_VERSION,
+        "models": [m.model_dump(mode="json") for m in models],
+    }
 
 
 def save_slm_models(
@@ -72,10 +99,7 @@ def save_slm_models(
     """Записывает каталог моделей в YAML (атомарно)."""
     p = path or _default_path()
     p.parent.mkdir(parents=True, exist_ok=True)
-    payload: dict[str, Any] = {
-        "schema_version": SCHEMA_VERSION,
-        "models": [m.model_dump(mode="json") for m in models],
-    }
+    payload = _catalog_payload(models)
     tmp = p.with_suffix(p.suffix + ".tmp")
     with open(tmp, "w", encoding="utf-8") as f:
         yaml.safe_dump(payload, f, allow_unicode=True, sort_keys=False)
@@ -87,29 +111,18 @@ def merge_with_defaults(
     loaded: list[SLMModelInfo],
     defaults: list[SLMModelInfo],
 ) -> list[SLMModelInfo]:
-    """Добавляет новые встроенные модели, сохраняя пользовательские."""
-    default_ids = {m.id for m in defaults}
-    loaded_by_id = {m.id: m for m in loaded}
-    _ = default_ids  # не используется, но оставлен для читаемости
-
+    """Добавляет новые встроенные модели, сохраняя пользовательские правки."""
+    remaining = list(loaded)
     result: list[SLMModelInfo] = []
-    for d in defaults:
-        user = loaded_by_id.pop(d.id, None)
-        if user is not None:
-            merged = d.model_copy(
-                update={
-                    "display_name": user.display_name or d.display_name,
-                    "size_mb": user.size_mb or d.size_mb,
-                    "n_ctx": user.n_ctx or d.n_ctx,
-                    "tags": list(dict.fromkeys(d.tags + user.tags)),
-                }
-            )
-            result.append(merged)
-        else:
-            result.append(d)
+    for default in defaults:
+        index = next((i for i, m in enumerate(remaining) if m.id == default.id), None)
+        if index is None:
+            result.append(default)
+            continue
+        user = remaining.pop(index)
+        result.append(merge_model_overrides(default, user))
 
-    for m in loaded_by_id.values():
-        result.append(m)
+    result.extend(remaining)
     return result
 
 
@@ -119,16 +132,19 @@ def ensure_slm_models_file(
 ) -> list[SLMModelInfo]:
     """Гарантирует, что файл каталога существует и содержит все модели."""
     p = path or _default_path()
-    loaded = load_slm_models(p)
-    if loaded is None:
+    raw = _read_catalog(p)
+    if raw is None:
         logger.info(f"slm_models.yaml: создаю из встроенного каталога ({len(defaults)} моделей)")
         save_slm_models(defaults, p)
         return list(defaults)
 
+    version, _ = raw
+    loaded = load_slm_models(p) or []
     merged = merge_with_defaults(loaded, defaults)
-    # Перезаписываем, только если появились новые модели или изменилось
-    # число (например, defaults расширился после bump).
-    if [m.id for m in merged] != [m.id for m in loaded] or len(merged) != len(loaded):
+    # Перезаписываем при смене схемы, появлении моделей или изменении
+    # хотя бы одного поля — иначе новые поля v2 не попадут в старый файл.
+    ids_changed = [m.id for m in merged] != [m.id for m in loaded]
+    if version != SCHEMA_VERSION or ids_changed or _catalog_payload(merged) != _catalog_payload(loaded):
         save_slm_models(merged, p)
     return merged
 

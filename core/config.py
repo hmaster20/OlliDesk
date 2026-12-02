@@ -130,12 +130,61 @@ class SLMModelInfo(BaseModel):
     # (он про способности, а не про формат вывода).
     is_thinking: bool = False
 
+    # [4.9] Происхождение записи: "" — из встроенного каталога,
+    # "hf" — добавлена с HuggingFace, "local" — импортирована из общего
+    # каталога LM Studio. Пустое значение сохраняет совместимость с v1.
+    origin: Literal["", "hf", "local"] = ""
+
+    # [4.9] Имя GGUF-проектора в той же папке модели (задел под vision, фаза 5).
+    mmproj_file: str = ""
+
+    # [4.9] Подкаталог внутри HF-репозитория (например, "UD-Q4_K_XL").
+    # Нужен для allow_patterns; иерархия на диске при этом разворачивается.
+    repo_subdir: str = ""
+
+    # [4.5] Таксономия для рекомендателя. Отбор ролей по-прежнему идёт по tags.
+    task_tags: list[str] = Field(default_factory=list)
+    recommended_for: str = ""
+
+    # [4.10] Метаданные кванта и диалекта tool-calls.
+    quant_family: Literal["", "standard", "unsloth_dynamic", "imatrix"] = ""
+    quant_label: str = ""
+    tool_dialect: Literal["", "json", "qwen3_xml", "glm45", "harmony"] = ""
+    tools_verified: bool = False
+
     @field_validator("tier")
     @classmethod
     def _validate_tier(cls, v: int) -> int:
         if not 0 <= v <= 5:
             raise ValueError(f"tier must be 0..5, got {v}")
         return v
+
+
+def merge_model_overrides(default: SLMModelInfo, user: SLMModelInfo) -> SLMModelInfo:
+    """Накладывает пользовательские правки на встроенную запись каталога.
+
+    Пустые значения (по умолчанию Pydantic) считаются «не задано», чтобы
+    новые поля встроенного каталога попадали в старые записи v1.
+
+    Args:
+        default: Актуальная встроенная запись.
+        user: Сохранённая пользовательская запись с тем же id.
+
+    Returns:
+        Запись с пользовательскими значениями и актуальными полями кода.
+    """
+    updates: dict[str, Any] = {}
+    for name, field in SLMModelInfo.model_fields.items():
+        if name == "id":
+            continue
+        value = getattr(user, name)
+        if value == field.get_default(call_default_factory=True):
+            continue
+        if name == "tags":
+            updates[name] = list(dict.fromkeys([*default.tags, *value]))
+        else:
+            updates[name] = value
+    return default.model_copy(update=updates)
 
 
 _DEFAULT_SLM_MODELS: list[dict] = [
@@ -625,9 +674,15 @@ class SLMConfig(BaseModel):
         Сохранённый в config.yaml список мог устареть. Метаданные встроенных
         моделей берём из кода, пользовательские оставляем как есть.
         """
-        default_ids = {d["id"] for d in _DEFAULT_SLM_MODELS}
-        custom = [m for m in self.available_models if m.id not in default_ids]
-        self.available_models = [SLMModelInfo(**d) for d in _DEFAULT_SLM_MODELS] + custom
+        defaults = [SLMModelInfo(**d) for d in _DEFAULT_SLM_MODELS]
+        default_by_id = {m.id: m for m in defaults}
+        user_by_id = {m.id: m for m in self.available_models}
+        merged = [
+            merge_model_overrides(d, user_by_id[d.id]) if d.id in user_by_id else d
+            for d in defaults
+        ]
+        custom = [m for m in self.available_models if m.id not in default_by_id]
+        self.available_models = merged + custom
         return self
 
     # --- Режим автоматической оптимизации ---

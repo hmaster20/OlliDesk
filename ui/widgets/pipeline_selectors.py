@@ -268,7 +268,7 @@ class PipelineSelectors(QWidget):
             sorted_models = sorted(
                 chat_models,
                 key=lambda m: (
-                    0 if is_model_installed(m.file) else 1,
+                    0 if is_model_installed(m.file, repo_id=m.repo) else 1,
                     -m.tier,
                     m.display_name.lower(),
                 ),
@@ -341,7 +341,7 @@ class PipelineSelectors(QWidget):
         # Собираем целевой список.
         target: list[tuple[str, str, str]] = [("", "(автовыбор)", "")]
         for m in models:
-            installed = is_model_installed(m.file)
+            installed = is_model_installed(m.file, repo_id=m.repo)
             install_prefix = "✅ " if installed else "⬇️ "
             # Иконки ролей (может быть несколько — берём первые 2).
             role_icons: list[str] = []
@@ -464,7 +464,7 @@ class PipelineSelectors(QWidget):
             return
         from agents.download_slm import is_model_installed
 
-        installed = is_model_installed(info.file)
+        installed = is_model_installed(info.file, repo_id=info.repo)
         combo.setToolTip(self._build_model_tooltip(info, installed))
 
     # ------------------------------------------------------------------
@@ -481,7 +481,7 @@ class PipelineSelectors(QWidget):
             from agents.download_slm import get_model_path, is_model_installed
 
             info = self._config.slm.get_model_by_id(model_id)
-            if info and not is_model_installed(info.file):
+            if info and not is_model_installed(info.file, repo_id=info.repo):
                 QMessageBox.warning(
                     self,
                     "Модель не скачана",
@@ -492,7 +492,7 @@ class PipelineSelectors(QWidget):
                 return
             # Проверка размера (если файл < 1 МБ, он точно битый)
             if info:
-                path = get_model_path(info.file)
+                path = get_model_path(info.file, repo_id=info.repo)
                 if path and path.exists() and path.stat().st_size < 1024 * 1024:
                     QMessageBox.warning(
                         self,
@@ -539,7 +539,7 @@ class PipelineSelectors(QWidget):
             from agents.download_slm import get_model_path, is_model_installed
 
             info = self._config.slm.get_model_by_id(model_id)
-            if info and not is_model_installed(info.file):
+            if info and not is_model_installed(info.file, repo_id=info.repo):
                 QMessageBox.warning(
                     self,
                     "Модель не скачана",
@@ -549,7 +549,7 @@ class PipelineSelectors(QWidget):
                 self._revert_combo(self.analyst_combo, self._config.slm.analyst_model_id)
                 return
             if info:
-                path = get_model_path(info.file)
+                path = get_model_path(info.file, repo_id=info.repo)
                 if path and path.exists() and path.stat().st_size < 1024 * 1024:
                     QMessageBox.warning(
                         self,

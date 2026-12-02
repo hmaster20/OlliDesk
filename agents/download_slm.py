@@ -11,11 +11,15 @@ import hashlib
 import json
 import os
 import re
+import shutil
 from collections.abc import Callable
+from dataclasses import dataclass, field
 from datetime import datetime
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 
 from loguru import logger
+
+from core.config import SLMModelInfo
 
 DEFAULT_MODELS_DIR = Path.home() / ".ollidesk" / "models"
 
@@ -43,6 +47,64 @@ _MANUAL_PARTS_OVERRIDE: dict[str, int] = {}
 # (repo_id, filename) → количество частей (кэш на сессию). Заполняется
 # только во время скачивания, не при UI-проверках.
 _HF_PARTS_CACHE: dict[tuple[str, str], int] = {}
+
+
+# ---------------------------------------------------------------------------
+# Раскладка LM Studio: models/<publisher>/<repo>/<file.gguf>
+# ---------------------------------------------------------------------------
+
+
+def _safe_segment(value: str) -> str:
+    """Возвращает безопасный сегмент пути (без разделителей и обхода)."""
+    segment = value.strip().replace("\\", "/").split("/")[-1]
+    return "" if segment in ("", ".", "..") else segment
+
+
+def _safe_repo(repo: str | None) -> str:
+    """Нормализует `publisher/repo` до ровно двух сегментов."""
+    if not repo:
+        return ""
+    parts = [p for p in str(repo).strip().replace("\\", "/").split("/") if p]
+    if len(parts) < 2:
+        return f"local/{_safe_segment(parts[0] if parts else '')}" if parts else ""
+    publisher, name = _safe_segment(parts[-2]), _safe_segment(parts[-1])
+    if not publisher or not name:
+        return ""
+    return f"{publisher}/{name}"
+
+
+def _hf_path_parts(filename: str) -> tuple[str, str]:
+    """Разделяет HF-путь на подкаталог репозитория и имя файла."""
+    normalized = str(filename).replace("\\", "/")
+    parts = [p for p in PurePosixPath(normalized).parts if p not in (".", "/")]
+    if len(parts) <= 1:
+        return "", normalized
+    return "/".join(parts[:-1]), parts[-1]
+
+
+def _remote_filename(filename: str, repo_subdir: str = "") -> str:
+    """HF-путь файла с учётом сохранённого подкаталога репозитория."""
+    derived, basename = _hf_path_parts(filename)
+    subdir = str(repo_subdir or "").strip("/") or derived
+    return f"{subdir}/{basename}" if subdir else basename
+
+
+def model_dir_for(repo: str | None, file: str = "") -> Path:
+    """Каталог модели в раскладке LM Studio.
+
+    Args:
+        repo: Идентификатор `publisher/repo` из `SLMModelInfo.repo`.
+        file: Имя файла (используется только для локального repo при миграции).
+
+    Returns:
+        Путь `<models_dir>/<publisher>/<repo>`.
+    """
+    safe = _safe_repo(repo)
+    if not safe:
+        stem = _hf_path_parts(file)[1].removesuffix(".gguf")
+        safe = f"local/{_safe_segment(stem) or 'unknown'}"
+    publisher, name = safe.split("/", 1)
+    return get_models_dir() / publisher / name
 
 
 # ---------------------------------------------------------------------------
@@ -75,11 +137,14 @@ def _detect_parts_from_local(filename: str, target_dir: Path) -> int:
 
     Не обращается в сеть.
     """
-    if (target_dir / filename).exists():
+    basename = _hf_path_parts(filename)[1]
+    if (target_dir / basename).exists():
         return 1
 
-    stem = filename.removesuffix(".gguf")
+    stem = basename.removesuffix(".gguf")
     total = 0
+    if not target_dir.is_dir():
+        return 0
     for entry in target_dir.iterdir():
         m = _SPLIT_PART_RE.match(entry.name)
         if m and m.group("stem") == stem:
@@ -87,15 +152,20 @@ def _detect_parts_from_local(filename: str, target_dir: Path) -> int:
     return total
 
 
-def _detect_parts_via_hf(repo_id: str, filename: str) -> int | None:
+def _detect_parts_via_hf(
+    repo_id: str,
+    filename: str,
+    repo_subdir: str = "",
+) -> int | None:
     """Возвращает число частей модели, обращаясь к HuggingFace.
 
     Используется ТОЛЬКО при скачивании. Возможные результаты:
-        1     — в репозитории лежит единый файл <filename>
+        1     — в репозитории лежит единый файл
         N > 1 — в репозитории лежат части <stem>-NNNNN-of-MMMMM.gguf
         None  — не удалось определить (нет сети / HfApi упал)
     """
-    key = (repo_id, filename)
+    remote = _remote_filename(filename, repo_subdir)
+    key = (repo_id, remote)
     if key in _HF_PARTS_CACHE:
         return _HF_PARTS_CACHE[key]
 
@@ -108,13 +178,15 @@ def _detect_parts_via_hf(repo_id: str, filename: str) -> int | None:
         logger.warning(f"Не удалось получить список файлов {repo_id}: {e}")
         return None
 
-    if filename in files:
+    if remote in files:
         _HF_PARTS_CACHE[key] = 1
-        logger.debug(f"HF: {repo_id}/{filename} — цельный файл")
+        logger.debug(f"HF: {repo_id}/{remote} — цельный файл")
         return 1
 
-    stem = filename.removesuffix(".gguf")
-    pattern = re.compile(rf"^{re.escape(stem)}-(\d{{5}})-of-(\d{{5}})\.gguf$")
+    subdir, basename = _hf_path_parts(remote)
+    stem = basename.removesuffix(".gguf")
+    prefix = f"{re.escape(subdir)}/" if subdir else ""
+    pattern = re.compile(rf"^{prefix}{re.escape(stem)}-(\d{{5}})-of-(\d{{5}})\.gguf$")
     max_total = 0
     for f in files:
         m = pattern.match(f)
@@ -132,7 +204,7 @@ def _detect_parts_via_hf(repo_id: str, filename: str) -> int | None:
     return None
 
 
-def get_model_parts(repo_id: str, filename: str) -> int:
+def get_model_parts(repo_id: str, filename: str, repo_subdir: str = "") -> int:
     """Число частей модели. Обращается к HF только если локально ничего нет.
 
     Приоритет:
@@ -144,21 +216,24 @@ def get_model_parts(repo_id: str, filename: str) -> int:
     if filename in _MANUAL_PARTS_OVERRIDE:
         return _MANUAL_PARTS_OVERRIDE[filename]
 
-    # Локальная проверка — мгновенная.
-    local = _detect_parts_from_local(filename, get_models_dir())
+    # Локальная проверка — мгновенная: сначала вложенная папка модели,
+    # затем старый плоский каталог.
+    local = _detect_parts_from_local(filename, model_dir_for(repo_id, filename))
+    if local == 0:
+        local = _detect_parts_from_local(filename, get_models_dir())
     if local > 0:
         return local
 
-    hf_parts = _detect_parts_via_hf(repo_id, filename)
+    hf_parts = _detect_parts_via_hf(repo_id, filename, repo_subdir)
     if hf_parts is not None:
         return hf_parts
 
     return 1
 
 
-def is_model_split(repo_id: str, filename: str) -> bool:
+def is_model_split(repo_id: str, filename: str, repo_subdir: str = "") -> bool:
     """True, если модель разбита на части."""
-    return get_model_parts(repo_id, filename) > 1
+    return get_model_parts(repo_id, filename, repo_subdir) > 1
 
 
 # ---------------------------------------------------------------------------
@@ -169,6 +244,11 @@ def is_model_split(repo_id: str, filename: str) -> bool:
 # дальше переиспользует — get_models_dir() вызывается очень часто
 # (get_model_path, get_local_size_mb, is_model_installed, …).
 _models_dir_cache: Path | None = None
+
+# Индекс файлов по-(repo, file). Строится один раз и инвалидируется через
+# reset_models_dir_cache() после скачивания/удаления/перемещения. Ключ "" —
+# legacy-плоский каталог; по имени из другого репо НЕ ищем.
+_MODEL_INDEX: dict[tuple[str, str], Path] | None = None
 
 
 def get_models_dir() -> Path:
@@ -217,9 +297,86 @@ def get_models_dir() -> Path:
 
 
 def reset_models_dir_cache() -> None:
-    """Сбрасывает кэш — вызывать после смены `config.slm.models_dir`."""
-    global _models_dir_cache
+    """Сбрасывает кэш каталога и индекс моделей.
+
+    Вызывается после смены `config.slm.models_dir`, скачивания, удаления
+    и перемещения файлов — иначе индекс вернёт устаревшие пути.
+    """
+    global _models_dir_cache, _MODEL_INDEX
     _models_dir_cache = None
+    _MODEL_INDEX = None
+
+
+def _build_model_index() -> dict[tuple[str, str], Path]:
+    """Одним проходом индексирует вложенную и плоскую раскладки."""
+    root = get_models_dir()
+    index: dict[tuple[str, str], Path] = {}
+
+    def add(repo: str, filename: str, path: Path) -> None:
+        index.setdefault((repo, filename), path)
+        match = _SPLIT_PART_RE.match(filename)
+        if match and match.group("idx") == "00001":
+            index.setdefault((repo, f"{match.group('stem')}.gguf"), path)
+
+    for path in root.glob("*/*/*.gguf"):
+        relative = path.relative_to(root)
+        repo = f"{relative.parts[0]}/{relative.parts[1]}"
+        add(repo, path.name, path)
+
+    for path in root.glob("*.gguf"):
+        add("", path.name, path)
+
+    return index
+
+
+def _get_model_index() -> dict[tuple[str, str], Path]:
+    global _MODEL_INDEX
+    if _MODEL_INDEX is None:
+        _MODEL_INDEX = _build_model_index()
+    return _MODEL_INDEX
+
+
+def _indexed_path(filename: str, repo_id: str | None) -> Path | None:
+    """Ищет модель в индексе. Без repo — только legacy-плоский ключ."""
+    basename = _hf_path_parts(filename)[1]
+    repo = _safe_repo(repo_id)
+    if repo:
+        return _get_model_index().get((repo, basename))
+    return _get_model_index().get(("", basename))
+
+
+def _candidate_dirs(filename: str, target_dir: Path | None, repo_id: str | None) -> list[Path]:
+    """Каталоги поиска: вложенный (приоритет), затем legacy/явный."""
+    dirs: list[Path] = []
+
+    def add(path: Path) -> None:
+        if path not in dirs:
+            dirs.append(path)
+
+    if target_dir is not None:
+        add(target_dir)
+        safe_repo = _safe_repo(repo_id)
+        if safe_repo:
+            publisher, name = safe_repo.split("/", 1)
+            add(target_dir / publisher / name)
+    else:
+        if repo_id:
+            add(model_dir_for(repo_id, filename))
+        add(get_models_dir())
+    return dirs
+
+
+def _find_in_dir(directory: Path, basename: str) -> Path | None:
+    """Ищет цельный файл или первую split-часть в одном каталоге."""
+    if not directory.is_dir():
+        return None
+    stem = basename.removesuffix(".gguf")
+    for entry in directory.iterdir():
+        match = _SPLIT_PART_RE.match(entry.name)
+        if match and match.group("stem") == stem and match.group("idx") == "00001":
+            return entry
+    merged = directory / basename
+    return merged if merged.exists() else None
 
 
 def _partial_meta_path(target: Path) -> Path:
@@ -300,26 +457,32 @@ def _partial_path_for_split(stem: str, target_dir: Path) -> Path:
     return target_dir / f"{stem}{_PARTIAL_SUFFIX.replace('.partial', '.split.partial')}"
 
 
-def _resolve_model_path(filename: str, target_dir: Path | None = None) -> Path | None:
+def _resolve_model_path(
+    filename: str,
+    target_dir: Path | None = None,
+    repo_id: str | None = None,
+) -> Path | None:
     """Путь к модели: цельный файл или первая часть разбитой.
 
-    Работает только с локальной ФС. Для split-моделей приоритет отдаём
-    частям, а не «merged»-файлу: llama.cpp нативно работает со split GGUF,
-    если передать первую часть.
+    Приоритет: индекс `(repo, file)` → вложенная папка модели → старый
+    плоский каталог. При указанном `repo_id` поиск по basename в чужом
+    репозитории НЕ производится.
     """
-    target_dir = target_dir or get_models_dir()
+    basename = _hf_path_parts(filename)[1]
 
-    # 1. Split-модель: ищем первую часть.
-    stem = filename.removesuffix(".gguf")
-    for entry in target_dir.iterdir():
-        m = _SPLIT_PART_RE.match(entry.name)
-        if m and m.group("stem") == stem and m.group("idx") == "00001":
-            return entry
+    if target_dir is None:
+        indexed = _indexed_path(basename, repo_id)
+        if indexed is not None and indexed.exists():
+            return indexed
+        if repo_id:
+            legacy = _indexed_path(basename, None)
+            if legacy is not None and legacy.exists():
+                return legacy
 
-    # 2. Цельный файл.
-    merged = target_dir / filename
-    if merged.exists():
-        return merged
+    for directory in _candidate_dirs(filename, target_dir, repo_id):
+        found = _find_in_dir(directory, basename)
+        if found is not None:
+            return found
     return None
 
 
@@ -328,54 +491,47 @@ def get_file_status(
     target_dir: Path | None = None,
     *,
     declared_size_mb: int = 0,
+    repo_id: str | None = None,
 ) -> str:
     """Статус файла модели: ``installed`` | ``broken`` | ``absent``.
 
-    * ``installed`` — файл есть, размер ≥ 1 МБ и ≥ 50% от заявленного
-      (если ``declared_size_mb`` задан), маркер ``.partial`` отсутствует;
-    * ``broken`` — файл есть, но:
-        * размер < 1 МБ (обрыв в начале);
-        * размер < 50% от ``declared_size_mb`` (обрыв в середине);
-        * маркер ``.partial`` присутствует (скачивание не завершено);
-    * ``absent`` — файла нет.
-
     Args:
         filename: Имя файла модели (для split — первой части).
-        target_dir: Каталог моделей.
+        target_dir: Каталог моделей (для обратной совместимости).
         declared_size_mb: Ожидаемый размер из ``SLMModelInfo.size_mb``.
             ``0`` — не проверять пропорцию (только ≥ 1 МБ).
+        repo_id: `publisher/repo` из ``SLMModelInfo.repo``. Без него
+            используется только legacy-плоский каталог.
 
-    Не обращается к HuggingFace — проверка чисто локальная.
+    Не обращается к HuggingFace — проверка чисто локальная. Маркеры
+    `.partial` проверяются и во вложенной папке, и в старом корне.
     """
-    target_dir = target_dir or get_models_dir()
+    basename = _hf_path_parts(filename)[1]
+    stem = basename.removesuffix(".gguf")
+    directories = _candidate_dirs(filename, target_dir, repo_id)
+    path = _resolve_model_path(filename, target_dir, repo_id)
 
-    # 1. Маркер незавершённого скачивания.
-    # Для split-модели проверяем `<stem>.split.partial`, для цельной —
-    # `<filename>.partial`.
-    path = _resolve_model_path(filename, target_dir)
     if path is None:
-        # Даже если файла нет — маркер мог остаться после kill.
-        if _detect_parts_from_local(filename, target_dir) > 1:
-            stem = filename.removesuffix(".gguf")
-            if _partial_path_for_split(stem, target_dir).exists():
+        for directory in directories:
+            if (
+                _detect_parts_from_local(basename, directory) > 1
+                and _partial_path_for_split(stem, directory).exists()
+            ):
                 return "broken"
-        if _partial_path_for_file(target_dir / filename).exists():
-            return "broken"
+            if _partial_path_for_file(directory / basename).exists():
+                return "broken"
         return "absent"
 
-    # 2. Проверка маркера для существующего файла.
-    is_split = _detect_parts_from_local(filename, target_dir) > 1
+    check_dirs = [path.parent, *directories]
+    is_split = _detect_parts_from_local(basename, path.parent) > 1
     if is_split:
-        stem = filename.removesuffix(".gguf")
-        if _partial_path_for_split(stem, target_dir).exists():
+        if any(_partial_path_for_split(stem, d).exists() for d in check_dirs):
             return "broken"
-    else:
-        if _partial_path_for_file(path).exists():
-            return "broken"
+    elif any(_partial_path_for_file(d / basename).exists() for d in check_dirs):
+        return "broken"
 
-    # 3. Размер.
     try:
-        size_mb = get_local_size_mb(filename, target_dir)
+        size_mb = get_local_size_mb(filename, target_dir, repo_id=repo_id)
     except Exception:
         return "absent"
 
@@ -383,51 +539,81 @@ def get_file_status(
         return "broken"
 
     if declared_size_mb > 0 and size_mb < declared_size_mb * 0.5:
-        # Меньше половины заявленного — явный обрыв.
         return "broken"
 
     return "installed"
 
 
+def partial_marker_exists(
+    filename: str,
+    target_dir: Path | None = None,
+    *,
+    repo_id: str | None = None,
+) -> bool:
+    """True, если у модели остался маркер незавершённого скачивания.
+
+    Проверяет вложенную папку модели и legacy-корень (для переходного
+    периода). Не обращается к HuggingFace.
+    """
+    basename = _hf_path_parts(filename)[1]
+    stem = basename.removesuffix(".gguf")
+    for directory in _candidate_dirs(filename, target_dir, repo_id):
+        if _detect_parts_from_local(basename, directory) > 1 and _partial_path_for_split(
+            stem, directory
+        ).exists():
+            return True
+        if _partial_path_for_file(directory / basename).exists():
+            return True
+    return False
+
+
 def is_model_installed(
     filename: str,
     target_dir: Path | None = None,
-    repo_id: str | None = None,  # оставлен для совместимости, не используется
+    repo_id: str | None = None,
 ) -> bool:
     """True, если модель скачана И НЕ битая (размер ≥ 1 МБ).
 
-    ВАЖНО: не обращается к HuggingFace. Проверка чисто локальная.
-    Битые файлы (0 байт, обрыв) возвращают False — автовыбор моделей
-    их не выберет, а UI покажет «⚠️ Битый файл».
+    Поиск идёт по `(repo_id, filename)`; без repo — только в legacy-корне.
+    Не обращается к HuggingFace.
     """
-    return get_file_status(filename, target_dir) == "installed"
+    return get_file_status(filename, target_dir, repo_id=repo_id) == "installed"
 
 
 def get_model_path(
     filename: str,
-    repo_id: str | None = None,  # оставлен для совместимости
+    repo_id: str | None = None,
 ) -> Path | None:
     """Путь к модели (для split — к первой части). Не ходит в сеть."""
-    return _resolve_model_path(filename, None)
+    return _resolve_model_path(filename, None, repo_id)
 
 
-def get_local_size_mb(filename: str, target_dir: Path | None = None) -> int:
+def get_local_size_mb(
+    filename: str,
+    target_dir: Path | None = None,
+    *,
+    repo_id: str | None = None,
+) -> int:
     """Размер модели на диске в МБ (сумма всех частей). 0, если нет."""
-    target_dir = target_dir or get_models_dir()
-    merged = target_dir / filename
+    path = _resolve_model_path(filename, target_dir, repo_id)
+    if path is None:
+        return 0
+    basename = _hf_path_parts(filename)[1]
+    merged = path.parent / basename
     if merged.exists():
         try:
             return merged.stat().st_size // (1024 * 1024)
         except OSError:
             return 0
 
-    stem = filename.removesuffix(".gguf")
+    stem = basename.removesuffix(".gguf")
     total = 0
-    for entry in target_dir.iterdir():
-        m = _SPLIT_PART_RE.match(entry.name)
-        if m and m.group("stem") == stem:
-            with contextlib.suppress(OSError):
-                total += entry.stat().st_size
+    if path.parent.is_dir():
+        for entry in path.parent.iterdir():
+            match = _SPLIT_PART_RE.match(entry.name)
+            if match and match.group("stem") == stem:
+                with contextlib.suppress(OSError):
+                    total += entry.stat().st_size
     return total // (1024 * 1024)
 
 
@@ -441,29 +627,25 @@ def _download_split_model(
     filename: str,
     parts: int,
     target_dir: Path,
+    repo_subdir: str = "",
 ) -> Path:
     """Скачивает разбитую на N частей модель и возвращает путь к первой части.
 
     Части НЕ склеиваются. llama.cpp читает split GGUF сам — достаточно
     передать ему путь к первой части, остальные он найдёт в той же папке.
     """
-    from huggingface_hub import snapshot_download
+    remote = _remote_filename(filename, repo_subdir)
+    subdir, basename = _hf_path_parts(remote)
+    stem = basename.removesuffix(".gguf")
+    prefix = f"{subdir}/" if subdir else ""
 
-    stem = filename.removesuffix(".gguf")
-    pattern = f"{stem}-*-of-{parts:05d}.gguf"
-
-    logger.info(f"Скачивание разбитой модели {filename} ({parts} частей) из {repo_id}...")
-
-    snapshot_download(
-        repo_id=repo_id,
-        local_dir=str(target_dir),
-        allow_patterns=[pattern],
-    )
+    logger.info(f"Скачивание разбитой модели {remote} ({parts} частей) из {repo_id}...")
 
     first_part: Path | None = None
     for i in range(1, parts + 1):
         name = _split_part_name(stem, i, parts)
         part_path = target_dir / name
+        _download_one_file(_hf_file_url(repo_id, f"{prefix}{name}"), part_path)
         if not part_path.exists():
             raise FileNotFoundError(f"Часть модели не найдена после скачивания: {name}")
         try:
@@ -505,7 +687,11 @@ def compute_sha256(path: Path) -> str:
     return h.hexdigest()
 
 
-def fetch_expected_sha256(repo_id: str, filename: str) -> str | None:
+def fetch_expected_sha256(
+    repo_id: str,
+    filename: str,
+    repo_subdir: str = "",
+) -> str | None:
     """Возвращает ожидаемый SHA256 файла из HF API (``siblings[].lfs.sha256``).
     Args:
         repo_id: HF-репозиторий.
@@ -518,13 +704,14 @@ def fetch_expected_sha256(repo_id: str, filename: str) -> str | None:
         код должен обернуть в ``asyncio.to_thread`` или вызвать из фонового
         потока.
     """
+    remote = _remote_filename(filename, repo_subdir)
     try:
         from huggingface_hub import HfApi
 
         api = HfApi()
         info = api.model_info(repo_id=repo_id, files_metadata=True)
         for sib in getattr(info, "siblings", None) or []:
-            if getattr(sib, "rfilename", "") != filename:
+            if getattr(sib, "rfilename", "") != remote:
                 continue
             lfs = getattr(sib, "lfs", None)
             if isinstance(lfs, dict):
@@ -544,6 +731,7 @@ def _verify_model_file(
     filename: str,
     *,
     verify_sha256: bool = False,
+    repo_subdir: str = "",
 ) -> None:
     """Проверяет, что скачанный файл — целый.
 
@@ -573,7 +761,7 @@ def _verify_model_file(
     if not verify_sha256:
         return
 
-    expected_sha = fetch_expected_sha256(repo_id, filename)
+    expected_sha = fetch_expected_sha256(repo_id, filename, repo_subdir)
     if not expected_sha:
         logger.warning(
             f"SHA256 для {filename} не найден в HF — пропускаю сверку. "
@@ -599,6 +787,32 @@ def _verify_model_file(
             f"Файл удалён — повторите скачивание."
         )
     logger.info(f"SHA256 для {filename}: OK")
+
+
+def _flatten_downloaded(path: Path, target_dir: Path) -> Path:
+    """Перемещает файл из подкаталога HF в плоскую папку модели."""
+    path = Path(path)
+    if path.parent == target_dir:
+        return path
+    destination = target_dir / path.name
+    if destination.exists():
+        try:
+            same_size = destination.stat().st_size == path.stat().st_size
+        except OSError:
+            same_size = False
+        if same_size:
+            with contextlib.suppress(OSError):
+                path.unlink()
+            return destination
+        raise FileExistsError(f"Файл уже существует в папке модели: {destination}")
+
+    shutil.move(str(path), str(destination))
+    parent = path.parent
+    while parent != target_dir and target_dir in parent.parents:
+        with contextlib.suppress(OSError):
+            parent.rmdir()
+        parent = parent.parent
+    return destination
 
 
 ProgressCb = Callable[[int, str], None]
@@ -799,6 +1013,7 @@ def download_model_with_progress(
     *,
     progress_cb: ProgressCb | None = None,
     verify_sha256: bool | None = None,
+    repo_subdir: str = "",
 ) -> Path:
     """Скачивает модель с прогрессом, resume и финальной проверкой.
 
@@ -813,15 +1028,18 @@ def download_model_with_progress(
     Args:
         repo_id: HF-репозиторий.
         filename: Имя файла (первой части для split).
-        target_dir: Каталог моделей.
+        target_dir: Каталог моделей; по умолчанию папка `repo` в раскладке LM Studio.
         progress_cb: (percent 0-100, message).
         verify_sha256: None → из конфига; True/False — явно.
+        repo_subdir: Подкаталог внутри HF-репозитория (для `allow_patterns`).
 
     Returns:
         Путь к первой части / единственному файлу.
     """
-    target_dir = target_dir or get_models_dir()
+    target_dir = target_dir or model_dir_for(repo_id, filename)
     target_dir.mkdir(parents=True, exist_ok=True)
+    basename = _hf_path_parts(filename)[1]
+    remote = _remote_filename(filename, repo_subdir)
 
     if verify_sha256 is None:
         try:
@@ -831,8 +1049,10 @@ def download_model_with_progress(
         except Exception:
             verify_sha256 = True
 
-    parts = get_model_parts(repo_id, filename)
-    stem = filename.removesuffix(".gguf")
+    parts = get_model_parts(repo_id, basename, repo_subdir)
+    stem = basename.removesuffix(".gguf")
+    remote_subdir, _ = _hf_path_parts(remote)
+    remote_prefix = f"{remote_subdir}/" if remote_subdir else ""
 
     if parts > 1:
         # Split-модель.
@@ -847,7 +1067,7 @@ def download_model_with_progress(
         try:
             for i in range(1, parts + 1):
                 part_name = _split_part_name(stem, i, parts)
-                url = _hf_file_url(repo_id, part_name)
+                url = _hf_file_url(repo_id, f"{remote_prefix}{part_name}")
                 part_path = target_dir / part_name
 
                 def _part_cb(
@@ -882,14 +1102,15 @@ def download_model_with_progress(
             # Удаляем маркер только после успеха.
             with contextlib.suppress(OSError):
                 split_marker.unlink()
+            reset_models_dir_cache()
             return first
         except Exception:
             # При ошибке маркер оставляем — `get_file_status` вернёт «broken».
             raise
 
     # Цельный файл.
-    url = _hf_file_url(repo_id, filename)
-    target = target_dir / filename
+    url = _hf_file_url(repo_id, remote)
+    target = target_dir / basename
     file_marker = _partial_path_for_file(target)
     file_marker.parent.mkdir(parents=True, exist_ok=True)
     try:
@@ -901,7 +1122,13 @@ def download_model_with_progress(
         _download_one_file(url, target, progress_cb=progress_cb)
         # Финальная проверка целостности. При ошибке маркер НЕ удаляем —
         # `get_file_status` вернёт «broken», пользователь перекачает.
-        _verify_model_file(target, repo_id, filename, verify_sha256=verify_sha256)
+        _verify_model_file(
+            target,
+            repo_id,
+            basename,
+            verify_sha256=verify_sha256,
+            repo_subdir=repo_subdir,
+        )
     except Exception:
         raise
 
@@ -911,6 +1138,7 @@ def download_model_with_progress(
     with contextlib.suppress(OSError):
         _partial_meta_path(target).unlink()
     logger.info(f"Модель сохранена: {target}")
+    reset_models_dir_cache()
     return target
 
 
@@ -920,6 +1148,7 @@ def download_model(
     target_dir: Path | None = None,
     *,
     verify_sha256: bool | None = None,
+    repo_subdir: str = "",
 ) -> Path:
     """Скачивает модель из Hugging Face.
 
@@ -933,14 +1162,17 @@ def download_model(
     Args:
         repo_id: HF-репозиторий.
         filename: Имя файла (первой части для split-модели).
-        target_dir: Каталог моделей (по умолчанию ~/.ollidesk/models).
+        target_dir: Каталог моделей; по умолчанию папка `repo` в раскладке LM Studio.
         verify_sha256: ``None`` — взять из ``AppConfig.slm.verify_sha256_on_download``;
             ``True`` — сверять SHA256; ``False`` — только размер.
+        repo_subdir: Подкаталог внутри HF-репозитория (для `allow_patterns`).
 
     Raises:
         ValueError: файл битый (размер или SHA256).
     """
-    target_dir = target_dir or get_models_dir()
+    target_dir = target_dir or model_dir_for(repo_id, filename)
+    basename = _hf_path_parts(filename)[1]
+    remote = _remote_filename(filename, repo_subdir)
     # [UI-2025] verify_sha256=None — берём из конфига (по умолчанию True).
     if verify_sha256 is None:
         try:
@@ -952,10 +1184,10 @@ def download_model(
 
     target_dir.mkdir(parents=True, exist_ok=True)
 
-    parts = get_model_parts(repo_id, filename)
+    parts = get_model_parts(repo_id, basename, repo_subdir)
 
     if parts > 1:
-        stem = filename.removesuffix(".gguf")
+        stem = basename.removesuffix(".gguf")
         first = target_dir / _split_part_name(stem, 1, parts)
         if first.exists():
             # [UI-2025] Битый файл (< 1 МБ) — удаляем и перекачиваем.
@@ -971,16 +1203,18 @@ def download_model(
                 with contextlib.suppress(OSError):
                     first.unlink()
 
-        stale = target_dir / filename
+        stale = target_dir / basename
         if stale.exists():
             logger.info(f"Удаляю устаревший объединённый файл: {stale.name} (будет заменён split-частями)")
             with contextlib.suppress(OSError):
                 stale.unlink()
 
-        return _download_split_model(repo_id, filename, parts, target_dir)
+        result = _download_split_model(repo_id, basename, parts, target_dir, repo_subdir)
+        reset_models_dir_cache()
+        return result
 
     # Цельный файл
-    target_path = target_dir / filename
+    target_path = target_dir / basename
     if target_path.exists():
         # [UI-2025] Битый файл — удаляем и перекачиваем.
         try:
@@ -990,7 +1224,13 @@ def download_model(
             else:
                 logger.info(f"Модель уже скачана: {target_path}")
                 if verify_sha256:
-                    _verify_model_file(target_path, repo_id, filename, verify_sha256=True)
+                    _verify_model_file(
+                        target_path,
+                        repo_id,
+                        basename,
+                        verify_sha256=True,
+                        repo_subdir=repo_subdir,
+                    )
                 return target_path
         except OSError as e:
             logger.warning(f"Не удалось проверить {target_path}: {e} — перекачиваю")
@@ -1008,18 +1248,19 @@ def download_model(
         logger.warning(f"Не удалось создать маркер {file_marker}: {e}")
 
     try:
-        logger.info(f"Скачивание {filename} из {repo_id}...")
+        logger.info(f"Скачивание {remote} из {repo_id}...")
         downloaded = hf_hub_download(
             repo_id=repo_id,
-            filename=filename,
+            filename=remote,
             local_dir=str(target_dir),
         )
-        downloaded_path = Path(downloaded)
+        downloaded_path = _flatten_downloaded(Path(downloaded), target_dir)
         _verify_model_file(
             downloaded_path,
             repo_id,
-            filename,
+            basename,
             verify_sha256=verify_sha256,
+            repo_subdir=repo_subdir,
         )
     except Exception:
         raise
@@ -1027,6 +1268,7 @@ def download_model(
     with contextlib.suppress(OSError):
         file_marker.unlink()
     logger.info(f"Модель сохранена: {downloaded_path}")
+    reset_models_dir_cache()
     return downloaded_path
 
 
@@ -1038,33 +1280,252 @@ def download_model(
 def delete_model(
     filename: str,
     target_dir: Path | None = None,
-    repo_id: str | None = None,  # совместимость
+    repo_id: str | None = None,
 ) -> bool:
-    """Удаляет модель (цельный файл и/или все части разбитой). Не ходит в сеть."""
-    target_dir = target_dir or get_models_dir()
-    deleted_any = False
+    """Удаляет только свою модель из её папки. Не ходит в сеть.
 
-    merged = target_dir / filename
-    if merged.exists():
+    При указанном `repo_id` работает с `<models_dir>/<publisher>/<repo>`;
+    плоский legacy-корень трогается только когда repo не задан. Маркеры
+    `.partial`/sidecar удаляются вместе с файлами.
+    """
+    directory = target_dir or (model_dir_for(repo_id, filename) if repo_id else get_models_dir())
+    if not directory.is_dir():
+        return False
+
+    basename = _hf_path_parts(filename)[1]
+    stem = basename.removesuffix(".gguf")
+    targets = [directory / basename, _partial_path_for_file(directory / basename)]
+    targets.append(_partial_meta_path(directory / basename))
+    targets.append(_partial_path_for_split(stem, directory))
+
+    for entry in directory.iterdir():
+        match = _SPLIT_PART_RE.match(entry.name)
+        if match and match.group("stem") == stem:
+            targets.append(entry)
+
+    deleted_any = False
+    for target in dict.fromkeys(targets):
+        if not target.exists():
+            continue
         try:
-            merged.unlink()
-            logger.info(f"Модель удалена: {merged}")
+            target.unlink()
+            logger.info(f"Удалена модель/маркер: {target}")
             deleted_any = True
         except OSError as e:
-            logger.error(f"Ошибка удаления {merged}: {e}")
+            logger.error(f"Ошибка удаления {target}: {e}")
 
-    stem = filename.removesuffix(".gguf")
-    for entry in list(target_dir.iterdir()):
-        m = _SPLIT_PART_RE.match(entry.name)
-        if m and m.group("stem") == stem:
-            try:
-                entry.unlink()
-                logger.info(f"Удалена часть: {entry.name}")
-                deleted_any = True
-            except OSError as e:
-                logger.error(f"Ошибка удаления части {entry}: {e}")
-
+    if deleted_any:
+        reset_models_dir_cache()
     return deleted_any
+
+
+# ---------------------------------------------------------------------------
+# Общий каталог LM Studio: импорт и миграция
+# ---------------------------------------------------------------------------
+
+LMSTUDIO_MODEL_DIRS: tuple[Path, ...] = (
+    Path.home() / ".lmstudio" / "models",
+    Path.home() / ".cache" / "lm-studio" / "models",
+)
+
+
+@dataclass
+class ImportResult:
+    """Результат импорта каталога LM Studio."""
+
+    models: list[SLMModelInfo] = field(default_factory=list)
+    skipped: list[str] = field(default_factory=list)
+
+
+@dataclass
+class MigrationResult:
+    """Результат переноса плоских моделей в раскладку LM Studio."""
+
+    models: list[SLMModelInfo] = field(default_factory=list)
+    moved: list[str] = field(default_factory=list)
+    warnings: list[str] = field(default_factory=list)
+    errors: list[str] = field(default_factory=list)
+
+
+def detect_lmstudio_models_dir() -> Path | None:
+    """Возвращает первый существующий каталог моделей LM Studio."""
+    for candidate in LMSTUDIO_MODEL_DIRS:
+        if candidate.is_dir():
+            return candidate
+    return None
+
+
+def _is_projector_file(name: str) -> bool:
+    """True для mmproj/projector — это не chat-модель."""
+    lowered = name.lower()
+    return "mmproj" in lowered or "projector" in lowered
+
+
+def import_lmstudio_models(
+    source_dir: Path | None = None,
+    *,
+    known_models: list[SLMModelInfo] | None = None,
+) -> ImportResult:
+    """Импортирует `*/*/*.gguf` из каталога LM Studio в каталог моделей.
+
+    Дедупликация — по резолвнутому пути; projector попадает в `mmproj_file`
+    соответствующей модели, а не в список chat-моделей.
+
+    Args:
+        source_dir: Каталог LM Studio. По умолчанию — автодетект.
+        known_models: Уже известные записи каталога (для дедупликации).
+
+    Returns:
+        ImportResult с новыми записями и причинами пропуска.
+    """
+    sources = [source_dir] if source_dir is not None else [
+        d for d in LMSTUDIO_MODEL_DIRS if d.is_dir()
+    ]
+    known = known_models or []
+    known_ids = {m.id for m in known}
+    seen_paths: set[Path] = set()
+    for model in known:
+        basename = _hf_path_parts(model.file)[1]
+        candidates = [
+            model_dir_for(model.repo, model.file) / basename,
+            get_models_dir() / basename,
+        ]
+        repo = _safe_repo(model.repo)
+        for source in sources:
+            if source is not None and repo:
+                candidates.append(source / repo / basename)
+        existing = get_model_path(model.file, repo_id=model.repo)
+        if existing is not None:
+            candidates.append(existing)
+        for candidate in candidates:
+            if candidate.exists():
+                seen_paths.add(candidate.resolve())
+
+    result = ImportResult()
+    for source in sources:
+        if not source.is_dir():
+            result.skipped.append(f"Каталог не найден: {source}")
+            continue
+        for path in sorted(source.glob("*/*/*.gguf")):
+            relative = path.relative_to(source)
+            if len(relative.parts) != 3 or path.name.endswith((".partial", ".partial.meta")):
+                continue
+            resolved = path.resolve()
+            if resolved in seen_paths:
+                continue
+            seen_paths.add(resolved)
+            if _is_projector_file(path.name):
+                result.skipped.append(f"Проектор не импортирован как чат-модель: {path.name}")
+                continue
+
+            publisher, repo_name, _ = relative.parts
+            repo = f"{publisher}/{repo_name}"
+            stem = path.name.removesuffix(".gguf")
+            model_id = f"{publisher}-{repo_name}-{stem}".lower()
+            if model_id in known_ids:
+                model_id = f"{model_id}-{len(result.skipped) + len(result.models)}"
+            known_ids.add(model_id)
+
+            projectors = [
+                p.name
+                for p in path.parent.glob("*.gguf")
+                if _is_projector_file(p.name) and p.resolve() != resolved
+            ]
+            try:
+                size_mb = path.stat().st_size // (1024 * 1024)
+            except OSError as e:
+                result.skipped.append(f"Не удалось измерить {path.name}: {e}")
+                continue
+
+            result.models.append(
+                SLMModelInfo(
+                    id=model_id,
+                    repo=repo,
+                    file=path.name,
+                    display_name=stem.replace("-", " ").replace("_", " "),
+                    size_mb=size_mb,
+                    tags=["chat"],
+                    description="Импортировано из каталога LM Studio",
+                    origin="local",
+                    mmproj_file=projectors[0] if projectors else "",
+                )
+            )
+    return result
+
+
+def migrate_models_to_lmstudio_layout(
+    models: list[SLMModelInfo],
+    *,
+    source_dir: Path | None = None,
+    target_dir: Path | None = None,
+) -> MigrationResult:
+    """Переносит плоские файлы каталога в `models/<publisher>/<repo>`.
+
+    Переносятся только записи своего каталога: цельный файл, split-части,
+    `.partial`-маркеры и mmproj. Чужие файлы с совпадающим именем не
+    перезаписываются — конфликт уходит в `errors`.
+    """
+    source = source_dir or get_models_dir()
+    target = target_dir or source
+    result = MigrationResult()
+
+    for model in models:
+        basename = _hf_path_parts(model.file)[1]
+        stem = basename.removesuffix(".gguf")
+        original = source / basename
+        if not original.is_file():
+            continue
+
+        repo = _safe_repo(model.repo)
+        if not repo:
+            repo = f"local/{_safe_segment(stem) or 'unknown'}"
+            result.warnings.append(f"{basename}: repo не задан, использован {repo}")
+
+        destination_dir = target / repo
+        candidates = [original]
+        if model.mmproj_file:
+            projector = source / _hf_path_parts(model.mmproj_file)[1]
+            if projector.is_file():
+                candidates.append(projector)
+        for entry in source.iterdir():
+            match = _SPLIT_PART_RE.match(entry.name)
+            if match and match.group("stem") == stem:
+                candidates.append(entry)
+            if entry.name in (f"{basename}.partial", f"{basename}.partial.meta", f"{stem}.split.partial"):
+                candidates.append(entry)
+
+        unique = list(dict.fromkeys(candidates))
+        conflicts = [p for p in unique if (destination_dir / p.name).exists()]
+        if conflicts:
+            result.errors.append(
+                f"{basename}: файл уже есть в {destination_dir} — модель не перенесена"
+            )
+            continue
+
+        destination_dir.mkdir(parents=True, exist_ok=True)
+        moved: list[str] = []
+        for item in unique:
+            try:
+                shutil.move(str(item), str(destination_dir / item.name))
+                moved.append(item.name)
+            except OSError as e:
+                result.errors.append(f"{item.name}: {e}")
+        if not moved:
+            continue
+
+        updates: dict[str, object] = {
+            "repo": repo,
+            "file": basename,
+            "origin": model.origin or "local",
+        }
+        if model.mmproj_file and _hf_path_parts(model.mmproj_file)[1] in moved:
+            updates["mmproj_file"] = _hf_path_parts(model.mmproj_file)[1]
+        result.models.append(model.model_copy(update=updates))
+        result.moved.extend(f"{repo}/{name}" for name in moved)
+
+    if result.moved:
+        reset_models_dir_cache()
+    return result
 
 
 # ---------------------------------------------------------------------------
@@ -1087,7 +1548,7 @@ def download_embed_model(target_dir: Path | None = None) -> Path | None:
 
 
 def get_model_paths() -> tuple[Path | None, Path | None]:
-    """Возвращает (chat_path, embed_path) для активной SLM."""
+    """Возвращает info-aware пути (chat_path, embed_path) для активной SLM."""
     chat_path: Path | None = None
     embed_path: Path | None = None
 
@@ -1097,19 +1558,22 @@ def get_model_paths() -> tuple[Path | None, Path | None]:
         cfg = load_config()
         info = cfg.slm.get_selected_info()
         if info is not None:
-            chat_path = _resolve_model_path(info.file)
+            chat_path = _resolve_model_path(info.file, repo_id=info.repo)
+
+        embed_repo = cfg.slm.embed_model_repo or EMBED_MODEL_REPO
+        embed_file = cfg.slm.embed_model_file or EMBED_MODEL_FILE
+        embed_path = _resolve_model_path(embed_file, repo_id=embed_repo)
     except Exception as e:
         logger.debug(f"Не удалось получить конфиг для SLM: {e}")
 
     if chat_path is None:
-        legacy = get_models_dir() / _LEGACY_CHAT_MODEL_FILE
-        if legacy.exists():
+        legacy = _indexed_path(_LEGACY_CHAT_MODEL_FILE, None)
+        if legacy is not None and legacy.exists():
             logger.info(f"Использую legacy SLM: {legacy.name}")
             chat_path = legacy
 
-    embed = get_models_dir() / EMBED_MODEL_FILE
-    if embed.exists():
-        embed_path = embed
+    if embed_path is None:
+        embed_path = _indexed_path(EMBED_MODEL_FILE, None)
 
     return chat_path, embed_path
 

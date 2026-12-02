@@ -764,7 +764,7 @@ class _ModelPoolLoadThread(QThread):
             n_hint = profile_n_ctx_hint if profile_n_ctx_hint > 0 else None
 
             for role, info in park.items():
-                path = get_model_path(info.file)
+                path = get_model_path(info.file, repo_id=info.repo)
                 if path is None:
                     logger.warning(f"ModelPool: роль {role.value} пропущена — файл не найден: {info.file}")
                     self.progress.emit(f"⚠️ {role.value}: файл {info.file} не найден — пропущено")
@@ -892,7 +892,7 @@ class _ModelPoolLoadThread(QThread):
                                 f"⚠️ Ошибка {role.value}. Пробую fallback: qwen2.5-3b-instruct-q4_k_m"
                             )
                             fb_info = cfg.slm.get_model_by_id("qwen2.5-3b-instruct-q4_k_m")
-                            fb_path = get_model_path(fb_info.file) if fb_info else None
+                            fb_path = get_model_path(fb_info.file, repo_id=fb_info.repo) if fb_info else None
                             if fb_info is not None and fb_path is not None and fb_path.exists():
                                 try:
                                     fb_params = optimize(fb_path, target_n_ctx=8192, device="GPU")

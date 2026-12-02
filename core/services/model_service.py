@@ -89,7 +89,10 @@ class ModelService:
         """Coder-модель для профиля (10.6)."""
         profile = profile or self.get_active_profile()
         coder_models = list(profile.coder_models) if profile else []
-        return select_coder(profile_coder_models=coder_models)
+        return select_coder(
+            profile_coder_models=coder_models,
+            models=self.get_config().slm.available_models,
+        )
 
     def resolve_paths(self) -> tuple[Path | None, Path | None]:
         """Пути к chat- и embed-моделям активной SLM.

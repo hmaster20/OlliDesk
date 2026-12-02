@@ -224,9 +224,9 @@ class BenchmarkDialog(QDialog):
             cfg = load_config()
             found = 0
             for slm_info in cfg.slm.get_chat_models():
-                if not is_model_installed(slm_info.file):
+                if not is_model_installed(slm_info.file, repo_id=slm_info.repo):
                     continue
-                path = get_model_path(slm_info.file)
+                path = get_model_path(slm_info.file, repo_id=slm_info.repo)
                 if path is None:
                     continue
                 spec = {

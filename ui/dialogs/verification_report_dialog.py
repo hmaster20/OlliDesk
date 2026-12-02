@@ -13,7 +13,7 @@
 Действия:
   * «📥 Перекачать битые» — эмитит `redownload_requested(list[SLMModelInfo])`;
     SLMModelsDialog добавит их в очередь скачивания.
-  * «🗑 Удалить битые» — эмитит `delete_broken_requested(list[str])`.
+  * «🗑 Удалить битые» — эмитит `delete_broken_requested(list[SLMModelInfo])`.
   * «Закрыть».
 """
 
@@ -65,7 +65,7 @@ class VerificationReportDialog(QDialog):
     """Таблица результатов проверки целостности моделей."""
 
     redownload_requested = Signal(object)  # list[SLMModelInfo]
-    delete_broken_requested = Signal(object)  # list[str] (filename)
+    delete_broken_requested = Signal(object)  # list[SLMModelInfo]
 
     def __init__(
         self,
@@ -152,9 +152,9 @@ class VerificationReportDialog(QDialog):
         self.redownload_btn.clicked.connect(self._on_redownload)
         buttons_row.addWidget(self.redownload_btn)
 
-        broken_files = [r.model.file for r in self._rows if r.status in ("broken", "sha_mismatch")]
-        self.delete_btn = QPushButton(f"🗑 Удалить битые ({len(broken_files)})")
-        self.delete_btn.setEnabled(bool(broken_files))
+        to_delete = [r.model for r in self._rows if r.status in ("broken", "sha_mismatch")]
+        self.delete_btn = QPushButton(f"🗑 Удалить битые ({len(to_delete)})")
+        self.delete_btn.setEnabled(bool(to_delete))
         self.delete_btn.clicked.connect(self._on_delete_broken)
         buttons_row.addWidget(self.delete_btn)
 
@@ -223,10 +223,10 @@ class VerificationReportDialog(QDialog):
 
     @Slot()
     def _on_delete_broken(self) -> None:
-        files = [r.model.file for r in self._rows if r.status in ("broken", "sha_mismatch")]
-        if not files:
+        models = [r.model for r in self._rows if r.status in ("broken", "sha_mismatch")]
+        if not models:
             return
-        self.delete_broken_requested.emit(files)
+        self.delete_broken_requested.emit(models)
         self.accept()
 
 

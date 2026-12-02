@@ -55,7 +55,7 @@ def main() -> int:
     if info is None:
         logger.error("Нет моделей в каталоге SLM")
         return 1
-    path = get_model_path(info.file)
+    path = get_model_path(info.file, repo_id=info.repo)
     if path is None:
         logger.error(f"Файл модели не найден: {info.file}")
         return 1

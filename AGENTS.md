@@ -139,7 +139,7 @@ OlliDesk/
 Файлы пользователя, которые **не** в репозитории, но важны:
 
 - `~/.ollidesk/config.yaml` — глобальный конфиг (`AppConfig`). С 9.3.3 больше **не** содержит `slm.available_models`.
-- `~/.ollidesk/slm_models.yaml` — **`[9.3.3]`** каталог моделей (`core/slm_models_io.py`, `schema_version=1`).
+- `~/.ollidesk/slm_models.yaml` — каталог моделей (`core/slm_models_io.py`, `schema_version=2`, 4.9).
 - `~/.ollidesk/models/` — GGUF-модели.
 - `~/.ollidesk/system_prompts/`, `~/.ollidesk/roles/` — промпты и роли.
 - `~/.ollidesk/sessions.db`, `~/.ollidesk/audit.db`, `~/.ollidesk/memory.db` — сессии, аудит, память.
@@ -260,7 +260,7 @@ profile → session → config → decorator**. `explain_policy` — пошаг�
 | `core/event_bus.py` | **2.5** Шина событий | `EventBus` — синглтон с `emit(kind, payload)`, `subscribe(kind, cb) -> Unsubscribe`, `clear()`, `subscriber_count()`. Монотонный `_seq` (`itertools.count()`) добавляется в payload как `_seq`. `emit()` не держит `lock` во время вызова подписчиков. Module-level `emit_event()`, `subscribe()`. Plain-Python (без Qt) — `fs/` и `agents/` не тянут PySide6 |
 | `core/events.py` | **2.5** Схемы событий | `EventKind` (StrEnum): `rag.search.*`, `llm.request.sent`, `llm.first_token`, `llm.generation.done`, `tool.started`, `tool.finished`, `tool.error`, `phase.changed`, `index.started`, `index.progress`, `index.finished`, `slm.loading`, `slm.loaded`, `slm.failed`, `budget.warning`, `budget.exceeded`, `agent.finished`, `memory.recalled`, `memory.remembered`, `policy.override`, `mcp.*`, `browser.action`, `search.provider.used`, `search.chain.exhausted`, `inbox.enqueued`, `inbox.delivered`, `inbox.failed`, `hf.search.*`, `git.branch.changed`, `git.commit.created`, `permissions.overridden`, `permissions.reset`, `media.extracted`, `media.error`, `orchestrator.event`, `log`. TypedDict-контракты для каждого payload. `args_hash(args) -> str` (sha256[:16]) |
 | `core/policy.py` | **2.7** Policy Engine | `EffectivePolicy`, `PolicyStep`, `effective_policy(tool_spec, profile, security, config, session_overrides, current_mode) -> EffectivePolicy`. Приоритет: secrets → security → mode → freedom → profile → session → config → decorator. `_FREEDOM_MATRIX` (`safe`/`research`/`development`/`open` × capabilities). `explain_policy(...) -> (EffectivePolicy, list[PolicyStep])` — пошаговое объяснение для Permissions Dashboard |
-| `core/slm_models_io.py` | **9.3.3** Каталог моделей в YAML | `load_slm_models(path=None) -> list[SLMModelInfo] | None`, `save_slm_models(models, path=None)` (атомарно через `.tmp`+`replace`), `merge_with_defaults(loaded, defaults)`, `ensure_slm_models_file(defaults, path=None) -> list[SLMModelInfo]`. `SCHEMA_VERSION = 1`, `FILENAME = "slm_models.yaml"` |
+| `core/slm_models_io.py` | Каталог моделей в YAML | `load_slm_models(path=None) -> list[SLMModelInfo] | None`, `save_slm_models(models, path=None)` (атомарно через `.tmp`+`replace`), `merge_with_defaults(loaded, defaults)`, `ensure_slm_models_file(defaults, path=None) -> list[SLMModelInfo]`. `SCHEMA_VERSION = 2` (4.9), `FILENAME = "slm_models.yaml"` |
 | `core/mcp_client.py` | **7** MCP-клиент | `MCPClient` (JSON-RPC 2.0 over stdio), `MCPToolInfo`, `MCPToolResult`, `MCPError`; `CLIENT_PROTOCOL_VERSION = "2024-11-05"`; таймауты `INIT_TIMEOUT=30s`, `CALL_TIMEOUT=120s`, `STOP_TIMEOUT=5s`; `start()`, `list_tools()`, `call_tool()`, `stop()` |
 | `core/chat_commands.py` | Реестр `@`-команд (9.5.4) | `ALL_COMMANDS` (`@web`, `@dir`, `@file`, `@path`), `COMMAND_TAGS`, `ChatCommand`, `DEFAULT_PLACEHOLDER`, `detect_active_command(text, cursor_pos)`, `match_commands(prefix)`, `get_command(tag)`, `find_first_word` |
 | `core/chat_export.py` | Экспорт чата (9.5.4) | `export_to_markdown(messages, *, title, model, mode, profile, project) -> str`, `export_to_html(...) -> str`; `_plain_to_html` — минимальный markdown→HTML |
@@ -309,7 +309,7 @@ profile → session → config → decorator**. `explain_policy` — пошаг�
 | `agents/hardware_profile.py` | `HardwareProfile`, `CPUInfo`, `GPUInfo`, `RAMInfo`; `get_hardware_profile()`; свойства `usable_vram_mb` (`GPUInfo`), `threads_for_llm` (`CPUInfo`), `best_gpu` (`HardwareProfile`) |
 | `agents/lsp_bridge.py` | LSP-мост: JSON-RPC 2.0 over stdio, `definition()`/`references()`, `diagnostics()`/`diagnostics_async()`, `_get_default()` (синглтон), `ensure_installed()`, `stop_all()`; `_language_for_path` — маппинг расширений (`.py`→python, `.cs`→csharp, `.rb`→ruby, `.go`→go, `.tf`→terraform). **10.8**: `diagnostics` вызывается из `write_file`/`apply_patch` |
 | `agents/rule_based_fallback.py` | Ответы без LLM (регулярки: погода, время, дата) |
-| `agents/download_slm.py` | Скачивание/удаление GGUF с HF, обработка split-GGUF. Локальные проверки не ходят в сеть |
+| `agents/download_slm.py` | Скачивание/удаление GGUF с HF, обработка split-GGUF, резолвер путей LM Studio (`model_dir_for`, индекс `(repo, file)`), импорт/миграция каталога. Локальные проверки не ходят в сеть |
 | `agents/gpu_utils.py` | Опрос `nvidia-smi`, подбор `n_gpu_layers`, `detect_optimal_threads()`, `model_total_size_mb()` для split |
 | `agents/hf_search.py` | **9.3.1** `search_models(query, filter_tag, sort, limit)`, `model_info(repo_id)`, `detect_tags(tags, pipeline_tag, repo_id)`, `HFUnavailableError`. Кэш `_search_cache`/`_info_cache` с `_CACHE_TTL_S = 600` |
 | `agents/browser_client.py` | **2.11** `BrowserBackend` (ABC), `IsolatedBrowser`, `ExtensionBrowser`, `FullAccessBrowser`; `PageSnapshot`, `BrowserElement`, `create_backend(config)`, `is_playwright_available()`, `DEFAULT_ACTION_TIMEOUT = 30.0`, `MAX_PAGE_TEXT = 8000`, `MAX_INTERACTIVE_ELEMENTS = 80` |
@@ -543,7 +543,7 @@ MainWindow (QMainWindow, ui/main_window.py) — корень композици�
 | `ui/widgets/collapsed_placeholder.py` | `CollapsedPlaceholder`: виртуализация длинных чатов, порог 80 |
 | `ui/widgets/live_events.py` | **2.5**: `QtEventBus` (QObject-мост), `LiveEventsPanel` (фильтр по kind, «только важное», авто-скролл) |
 | `ui/state/async_resource.py` | **2.9**: `AsyncResource[T]`, `ResourceState`; `begin_load`, `set_value`, `set_error`, `loaded()`, `value_or()` |
-| `ui/dialogs/wizard.py` | Мастер первой настройки (4 страницы): тема → каталоги данных/моделей → бэкенд → подтверждение. Полностью в теме приложения: `ClassicStyle` + QSS из токенов `ui.theme` + `QPalette` (без нативных светлых полос Windows), тёмный заголовок окна через DWM. `DiskFreePill` — «облачко» свободного места **отдельно** для диска каталога данных и диска каталога моделей; `MODELS_MIN_FREE_GB = 20` ГБ → жёлтое предупреждение и предложение выбрать другой диск при «Далее». Диалоги выбора папки — Qt (`DontUseNativeDialog`), русские через `qtbase_ru`. Каталог моделей следует за каталогом данных, пока не изменён вручную; кастомный путь пишется в `models_dir.txt` |
+| `ui/dialogs/wizard.py` | Мастер первой настройки (4 страницы): тема → каталоги данных/моделей → бэкенд → подтверждение. Полностью в теме приложения: `ClassicStyle` + QSS из токенов `ui.theme` + `QPalette` (без нативных светлых полос Windows), тёмный заголовок окна через DWM. `DiskFreePill` — «облачко» свободного места **отдельно** для диска каталога данных и диска каталога моделей; `MODELS_MIN_FREE_GB = 20` ГБ → жёлтое предупреждение и предложение выбрать другой диск при «Далее». Диалоги выбора папки — Qt (`DontUseNativeDialog`), русские через `qtbase_ru`. Каталог моделей следует за каталогом данных, пока не изменён вручную; кастомный путь пишется в `models_dir.txt`. С 4.9 при наличии `~/.lmstudio/models` или `~/.cache/lm-studio/models`.cat используется этот каталог |
 | `ui/dialogs/settings_dialog.py` | Глобальные и проектные настройки индексации; вкладка «Бэкенды LLM» |
 | `ui/dialogs/model_manager_dialog.py` | Модели Ollama: таблица, sync, `ollama pull` |
 | `ui/dialogs/slm_models_dialog.py` | Менеджер GGUF-моделей. **9.3.1**: кнопка «🔍 Поиск HF» (`_open_hf_dialog`, `_on_hf_download`, `_on_hf_add_to_catalog`); **9.3.3**: запись в `slm_models.yaml` через `save_slm_models` |
@@ -679,6 +679,7 @@ Natural exit по `finish_reason=stop`. При `budget.exceeded` (2.10): в CHAT
 | Политики инструментов (единая точка) | `core/policy.py::effective_policy` / `explain_policy` |
 | Capabilities инструментов | `agents/tool_registry.py::ToolSpec` + `@tool(capabilities=...)` |
 | Каталог моделей | `~/.ollidesk/slm_models.yaml`, `core/slm_models_io.py` |
+| Раскладка LM Studio (4.9) | `agents/download_slm.py::model_dir_for`, `import_lmstudio_models`, `migrate_models_to_lmstudio_layout`, `ui/dialogs/slm_models_dialog.py` |
 | Поиск моделей на HF | `agents/hf_search.py`, `ui/dialogs/hf_dialog.py` |
 | Git-контекст в промпте | `core/services/project_service.py::build_git_context`, `AgentContext.git_context` |
 | `git_commit` как инструмент | `tools/git_ops_tool.py::tool_git_commit`, `tools/registry.py::ALL_TOOLS` |
@@ -1038,10 +1039,28 @@ uv run pytest --cov=agents --cov=core --cov=fs --cov=state --cov=tools --cov=ui 
     файловый снапшот перед мутирующими инструментами (кроме `write_file`/`apply_patch`, они
     создают сами). `restore_snapshot` / `cleanup_old_snapshots(retention_days=7)` —
     `ask_first` / `auto`.
-36. **Не путай «сделано» и «запланировано» в `PLAN_MODERNIZATION.md`.** Полностью
-    завершённые разделы удалены, чтобы файл оставался компактным; актуальные задачи — в
-    фазах 0.2–0.3, 2.3–2.8, 4.5–4.10, 5–12; точный состав — в заголовках самого плана.
+36. **Нейминг «Проект» ≠ «Каталог» (план 12.1/12.4).** «Проект» — логическая группа чатов
+    в профиле пользователя (реестр `projects`, может жить без каталога). «Каталог» —
+    папка файлов на диске (индекс, `vector_db/`, `graph/`, `project_state.json`,
+    `rules.md`). В новых строках UI термины не смешивать. Идентификаторы, колонки и
+    ключи (`project_path`, `recent_projects`, `ProjectSettings`) НЕ переименовывать —
+    `project_path` хранит путь КАТАЛОГА; в docstring помечать это явно.
+37. **Preflight-gate для UI-фаз (план 12.4).** Перед правками 12.1–12.4 автономный агент
+    обязан подтвердить в коде каждый пункт preflight-чеклиста 12.4 и записать отчёт
+    (`docs/UI_PREFLIGHT.md`). Расхождение с ожиданием = стоп и доклад пользователю,
+    не «починить наугад». Без отчёта правки не начинать.
+38. **Общий каталог LM Studio (4.9).** Новые скачки пишутся только в
+    `<models_dir>/<publisher>/<repo>/<file.gguf>`; резолвер — `model_dir_for(repo, file)`
+    с индексом по `(repo, file)` и инвалидацией через `reset_models_dir_cache()`.
+    `repo_id` из `SLMModelInfo` обязателен во всех проверках; без него работает только
+    legacy-плоский каталог. Чужие файлы и временные файлы LM Studio не удаляются;
+    `.partial`/`.partial.meta`/`<stem>.split.partial` переезжают вместе с моделью.
+    HF-подпапки (Unsloth) разворачиваются в папку модели, исходный путь хранится в
+    `repo_subdir`. SHA256 с HF сверяется только для скачек OlliDesk; импортированные
+    записи получают `origin="local"` и `size_ok`. Дедуп импорта — по резолвнутому пути.
+39. **Не путай «сделано» и «запланировано» в `PLAN_MODERNIZATION.md`.** Полностью
+    завершённые разделы удалены, чтобы файл оставался компактным; актуальные задачи —
+    в заголовках самого плана (единственный источник состава фаз).
     Если правишь код в области, упомянутой в плане, сверяйся
-    с текущим разделом и обновляй статус (`[ ]` → `[x]`). **Пункты, помеченные как
-    `[план X.Y]`, ещё не реализованы** — не считай их доступными в коде.
-
+    с текущим разделом и обновляй статус (`[ ]` → `[x]`). Пункты, помеченные как
+    `[план X.Y]`, ещё не реализованы — не считай их доступными в коде.

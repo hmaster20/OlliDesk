@@ -9,7 +9,7 @@ from loguru import logger
 from agents.hardware_profile import HardwareProfile, get_hardware_profile
 from agents.model_pool import Role
 from agents.slm_optimizer import model_total_size_mb
-from core.config import SLMModelInfo, load_config
+from core.config import SLMConfig, SLMModelInfo, load_config
 
 # Резервы (синхронизированы с optimizer).
 _RAM_RESERVE_MB = 3000
@@ -380,6 +380,7 @@ def select_coder(
     *,
     profile_coder_models: list[str] | None = None,
     allow_fallback: bool = True,
+    models: list[SLMModelInfo] | None = None,
 ) -> SLMModelInfo | None:
     """Выбирает coder-модель для coding-задач (10.6).
 
@@ -397,6 +398,8 @@ def select_coder(
         profile_coder_models: Список id из ``ProfileConfig.coder_models``.
         allow_fallback: ``True`` — вернуть обычную chat-модель, если
             coder-модели нет. ``False`` — вернуть ``None``.
+        models: Явно переданный каталог (например, из `ModelService`), чтобы
+            не читать глобальный конфиг повторно. ``None`` — загрузить.
 
     Returns:
         ``SLMModelInfo`` coder-модели или ``None`` (если ничего нет).
@@ -404,8 +407,8 @@ def select_coder(
     from agents.download_slm import is_model_installed
 
     hw = hw or get_hardware_profile()
-    cfg = load_config()
-    candidates = cfg.slm.get_chat_models()
+    catalog = SLMConfig(available_models=models) if models is not None else load_config().slm
+    candidates = catalog.get_chat_models()
     if not candidates:
         return None
 
@@ -414,11 +417,11 @@ def select_coder(
     # 1. Явные id из профиля.
     if profile_coder_models:
         for model_id in profile_coder_models:
-            info = cfg.slm.get_model_by_id(model_id)
+            info = catalog.get_model_by_id(model_id)
             if info is None:
                 logger.warning(f"select_coder: профиль ссылается на {model_id!r}, но в каталоге такой нет")
                 continue
-            if not is_model_installed(info.file):
+            if not is_model_installed(info.file, repo_id=info.repo):
                 logger.debug(f"select_coder: {model_id!r} не установлена — пропускаю")
                 continue
             return info

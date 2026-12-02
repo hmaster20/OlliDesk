@@ -488,37 +488,37 @@ non-expert может уложиться в ~3.1 ГБ usable + q8 KV modest ctx;
 При закрытии: AGENTS.md §12 — правило «для MoE Hybrid n_ctx ограничивается остатком
 VRAM после non_expert_size_mb».
 
-### 4.9 Хранилище моделей в раскладке LM Studio (общий каталог) — `[ ]`
+### 4.9 Хранилище моделей в раскладке LM Studio (общий каталог) — `[x]`
 
 Цель: один каталог моделей для OlliDesk и LM Studio. Канонический путь:
 `models/<publisher>/<repo-name>/<file.gguf>` (ровно два уровня вложенности).
 Идентичность уже готова: `SLMModelInfo.repo = "<publisher>/<repo-name>"` + `file`.
-- [ ] Единый резолвер в `agents/download_slm.py`: `model_dir_for(repo, file)` +
+- [x] Единый резолвер в `agents/download_slm.py`: `model_dir_for(repo, file)` +
       рекурсивный индекс с кэшем и инвалидацией (`reset_models_dir_cache`, после
       download/delete/move). Индекс обязателен: `select_park`/`_score_model` дёргают
       `is_model_installed` на каждую модель — per-call `rglob` недопустим.
-- [ ] Ключ индекса — `(repo, file)`, НЕ `filename`. В раскладке LM Studio одинаковые
+- [x] Ключ индекса — `(repo, file)`, НЕ `filename`. В раскладке LM Studio одинаковые
       basename в разных репо — норма (`mmproj-F16.gguf`, split-части, UD-варианты после
       flattening); индекс по имени вернёт чужую модель. `is_model_installed` / `get_model_path` /
-      `get_file_status` уже принимают `repo_id` (сейчас игнорируется) — сделать рабочим и
+      `get_file_status` принимают `repo_id` (ранее игнорировался) — сделано рабочим;
       пробросить `info.repo`; вызовы без repo (`select_coder`, `benchmark_dialog`, `hf_dialog`)
       перевести на info-aware вариант, а не на fallback по имени.
-- [ ] Условие перезаписи YAML — см. 4.5, иначе `origin`/`mmproj_file` не сохранятся.
-- [ ] Чтение двух раскладок: вложенная (приоритет) + старая плоская (legacy-fallback).
+- [x] Условие перезаписи YAML — см. 4.5, иначе `origin`/`mmproj_file` не сохранятся.
+- [x] Чтение двух раскладок: вложенная (приоритет) + старая плоская (legacy-fallback).
 Запись новых скачек — только вложенная. Split-части и `mmproj-*.gguf` — в той же
 папке модели (`model_total_size_mb` уже работает от `path.parent`, не трогать).
-- [ ] Подпапки HF (Unsloth): `UD-Q4_K_XL/model-00001-of-00002.gguf` → flattening до
+- [x] Подпапки HF (Unsloth): `UD-Q4_K_XL/model-00001-of-00002.gguf` → flattening до
 `<publisher>/<repo>/<basename>`; `repo_subdir` хранить отдельно для `allow_patterns`.
-`_SPLIT_PART_RE` и `target_dir / filename` сейчас ломаются на слэше — починить.
-- [ ] Импорт общего каталога: скан `*/*/*.gguf`, запись в `slm_models.yaml` с
+`_SPLIT_PART_RE` и `target_dir / filename` ранее ломались на слэше — исправлено.
+- [x] Импорт общего каталога: скан `*/*/*.gguf`, запись в `slm_models.yaml` с
 `repo="<publisher>/<dir>"`, `origin="local"`; `mmproj-*`/projector — не chat-модели,
 писать в опциональное поле `mmproj_file` (задел под фазу 5 vision).
-- [ ] Мастер/настройки: опция «Каталог LM Studio» с автодетектом
+- [x] Мастер/настройки: опция «Каталог LM Studio» с автодетектом
 (`~/.lmstudio/models`, `~/.cache/lm-studio/models`); `DiskFreePill` уже считает по диску.
-- [ ] Кнопка миграции «Перенести в раскладку LM Studio» в `SLMModelsDialog`:
+- [x] Кнопка миграции «Перенести в раскладку LM Studio» в `SLMModelsDialog`:
 плоские → вложенные по `repo`; без записи каталога → `local/<stem>/` с предупреждением.
 Только с подтверждением; split-части переносятся целиком.
-- [ ] `schema_version` 1→2 в `slm_models_io.py` (опциональные `mmproj_file`, `origin`,
+- [x] `schema_version` 1→2 в `slm_models_io.py` (опциональные `mmproj_file`, `origin`,
 поля 4.5/4.10 — в той же миграции); `merge_with_defaults` сохраняет пользовательские записи.
 
 Правила совместимости (зафиксировать в AGENTS.md §12):
@@ -531,11 +531,10 @@ VRAM после non_expert_size_mb».
 
 Точки правки: `download_slm.py` (`_resolve_model_path`, `_detect_parts_from_local`,
 `get_local_size_mb`, `get_file_status`, `delete_model`, `download_model*`,
-`_partial_path_for_split`, `get_model_paths` — embed сейчас ищется плоским путём);
+`_partial_path_for_split`, `get_model_paths` — embed искался плоским путём);
 `slm_models_dialog.py` (`_real_size_str`, `_update_models_dir_label`,
-`_on_change_models_dir`/`_move_models` — сейчас плоская проверка и перенос в корень
-цели ломает раскладку LM Studio: сделать layout-aware или запретить перенос во внешний
-каталог); `hf_dialog.py` (передавать `repo_id` в `get_file_status`); `wizard.py`.
+`_on_change_models_dir`/`_move_models` — была плоская проверка и перенос в корень
+цели ломал раскладку LM Studio: сделано layout-aware); `hf_dialog.py` (передавать `repo_id` в `get_file_status`); `wizard.py`.
 Риски: длинные пути Windows (publisher+repo+filename может упереться в 260 символов;
 рекомендовать короткий корень, проверить на windows-job фазы 8); имена файлов
 `lmstudio-community` не всегда совпадают с HF — не матчить жёстко по имени.
@@ -1055,16 +1054,24 @@ capabilities MCP проходят через `effective_policy`, audit log, `Eve
       `PRAGMA table_info` — паттерн есть в `messages`, повторить для `sessions`); обновить
       `SessionInfo` и `list_sessions`. Авто-имя: первые ~48 символов первого user-запроса;
       переименование (F2/контекстное меню).
-- [ ] Правая панель (dock или второй виджет сплиттера): список с группами
-«Проект: X» / «Общие чаты», поиск, новая/переименовать/удалить/экспорт —
-переиспользовать логику диалога, не дублировать.
-- [ ] Семантика переключения: `project_path == "global"` → новый
-`MainWindow._close_project()` (стоп индексации, `vector_store=None`, дерево `None`,
-`chat_panel.set_project_root("")`, `reset_pipeline`, сброс RAG/map, дашборд);
-иначе `_do_open_project(path)` БЕЗ сброса истории + `load_history`.
+- [ ] Реестр проектов (логические группы): таблица `projects(id, name, path, pinned,
+      last_opened)` в `~/.ollidesk/sessions.db`; `sessions.project_id` + миграция
+      `project_path` → `project_id` («global» → без проекта; существующие пути →
+      авто-созданный проект с именем каталога и привязанным path). Проект может жить
+      без каталога (path=NULL): только группа чатов.
+- [ ] Панель сессий — СЛЕВА; UI/раскладка/группы — 12.4. Здесь только данные и
+      семантика: список, поиск, новая/переименовать/удалить/экспорт/переместить между
+      проектами — переиспользовать логику диалога, не дублировать.
+- [ ] Семантика переключения: `session.project_id` → `projects.path`; путь пуст →
+      новый `MainWindow._close_project()` (стоп индексации, `vector_store=None`,
+      дерево `None`, `chat_panel.set_project_root("")`, `reset_pipeline`, сброс
+      RAG/map, дашборд); иначе `_do_open_project(path)` БЕЗ сброса истории +
+      `load_history`. Legacy-сессии без project_id читаются через project_path.
+- [ ] Нейминг в данных: `project_path` хранит путь КАТАЛОГА; «проект» в новых
+      строках/сущностях = логическая группа. Колонки и ключи не переименовывать.
 - [ ] Инвариант: режим — представление, сессия — контекст; смена Chat/Agent не создаёт
-новую сессию. Стык с 2.8: единый `ChatService.build_agent_context` при переключении.
-Тесты: `tests/state/test_session_titles.py`, `tests/ui/test_session_switch.py`, миграция.
+      новую сессию. Стык с 2.8: единый `ChatService.build_agent_context` при переключении.
+      Тесты: `tests/state/test_session_titles.py`, `tests/ui/test_session_switch.py`, миграция.
 
 ### 12.2 Отключить автозагрузку SLM (ленивая загрузка) — `[ ]`
 
@@ -1103,7 +1110,16 @@ _detect_and_load_slm`; `set_project_root → QTimer(1500, _ensure_orchestrator)`
       подписчиков) — «зафиксировать confirm.web_search=false» значит закрепить нерабочий
       механизм. Либо подключить `confirm` в security-слой отдельной задачей, либо убрать
       его из формулировки пресета.
-- [ ] Agent: всё скрытое в Chat — включено и видимо (парк, профили, проект).
+- [ ] Agent: видимы парк (P/A/2M), каталог и роль; профили как видимая сущность
+      убраны ВЕЗДЕ (их семантика — в пресетах и тумблерах Chat).
+- [ ] Тумблеры Chat (семантика бывших профилей): «Документы/RAG» = research
+      (read-only + docs-RAG + web); «Чистый диалог» = learning (tools off, RAG off).
+      Оба off = обычный Chat с web и чтением файлов. Пресет Agent = development.
+- [ ] Роли: Chat — принудительно default-роль (пикера нет); Agent — пикер в ⚙ +
+      авто-подсказка по языкам каталога (`fs/intel`), совет один раз на каталог, snooze;
+      смена роли — на следующий запрос.
+- [ ] Размещение контроллеров (сегмент режима в композере, mode-aware верхняя
+      панель и статус-бар) — 12.4; здесь только что включено/выключено per mode.
 - [ ] Приоритет источников режима: их три (`ProjectSettings.mode`, `config.last_mode`,
       `session.last_mode` из 12.1), плюс `_apply_profile` выставляет `mode_combo` из
       `profile.agent_mode`. Со скрытым в Chat селектором профилей невидимый контроллер
@@ -1114,12 +1130,116 @@ _detect_and_load_slm`; `set_project_root → QTimer(1500, _ensure_orchestrator)`
       должен применяться и при `root=None`; запись исключена (modes); корень — cwd/домашний
       каталог; оформить через freedom-матрицу, а не снятием песочницы.
 - [ ] Plan — убрать из UI, оставить `AgentMode.PLAN` внутри. Смысловая нагрузка Plan
-(read-only whitelist + лимиты) покрывается `freedom_level="research"` + `tool_policies`
-профиля (write/git/shell уже excluded). Orchestrator триггерится по тексту вопроса,
-не по режиму — research не пострадает. Миграция: `ProjectSettings.mode="plan"` → agent;
-research-профиль → `agent_mode="agent"`.
-Координация с 4.7.G: подсказки показываются только там, где селекторы видимы (Agent).
-Тесты: `tests/ui/test_mode_presets.py`, `tests/ui/test_profiles.py` (миграция plan).
+      (read-only whitelist + лимиты) покрывается `freedom_level="research"` + `tool_policies`
+      профиля (write/git/shell уже excluded). Orchestrator триггерится по тексту вопроса,
+      не по режиму — research не пострадает. Миграция: `ProjectSettings.mode="plan"` → agent;
+      research-профиль → `agent_mode="agent"`.
+      Координация с 4.7.G: подсказки показываются только там, где селекторы видимы (Agent).
+      Тесты: `tests/ui/test_mode_presets.py`, `tests/ui/test_profiles.py` (миграция plan).
+
+### 12.4 Оболочка окна: сайдбар сессий, раскладка 20/60/20, композер, нейминг — `[ ]`
+
+Владелец: раскладка, виджеты, строки UI. Данные сессий/реестр — 12.1; политики
+пресетов — 12.3; ленивая загрузка — 12.2; отмена индексации — 2.3-мин; кэш
+вложений — 5.6. Разработчик — автономный Agent: СНАЧАЛА preflight-проверка в
+коде и отчёт, и только потом правки. Расхождение с ожиданием = стоп и доклад
+пользователю, не «починить наугад».
+
+- [ ] `[gate]` Preflight: прочитать и подтвердить в коде (файл:символ → ожидание):
+      - `ui/widgets/pipeline_selectors.py::_fill_combo/_on_*_selected` → селекторы
+      читают конфиг, не пул; `ui/chat/panel.py::_client_and_model` → при
+      `_model_pool is None` fallback на `_slm_client`. Вывод: UI может показывать
+      30B, а обслуживает 3B. Фикс факта — 12.4; единый владелец клиента — 12.3.
+      - `ui/chat/panel.py::_setup_ui` → захардкожены `#f5f5f5` (status_label),
+      `#e8f5e9`/`#fff3e0` (tool_status_label), `#ccc` (scroll_area/input_edit);
+      не из `ui.theme`. Фикс — 12.4.
+      - `ui/widgets/status_dashboard.py` → пилюли всегда рисуют «—»;
+      `hidden_status_pills` прячет только memory/mcp/freedom/inbox; mode-awareness
+      нет. Фикс — 12.4.
+      - `ui/chat/panel.py::_clear_chat/clear_btn` → `keep_session=False` сбрасывает
+      `_session_id`; глобальная деструктивная кнопка. Фикс — 12.4 (меню сессии).
+      - `ui/chat/panel.py::_apply_profile/_apply_initial_profile` → выставляет
+      `mode_combo` из `profile.agent_mode` (blockSignals); скрытый селектор
+      управляет режимом; источники режима: `ProjectSettings.mode`,
+      `config.last_mode`, `session.last_mode` (12.1). Фикс приоритета — 12.3;
+      12.4 не добавляет четвёртый источник.
+      - `state/session_store.py` + `ui/main_window.py` → сессии УЖЕ глобальные
+      (`~/.ollidesk/sessions.db`), колонка `project_path` + "global";
+      `create_session` id с точностью до секунды; `list_sessions` без title;
+      `_do_open_project` грузит только `sessions[0]`. Фиксы — 12.1.
+      - `ui/indexing_controller.py::stop/_on_state_ready/_on_thread_finished` +
+      `IndexingThread.run` (`asyncio.run`) → `quit()+wait(2000)` не останавливает;
+      устаревший `state_ready` перезаписывает `_state_to_save` после `configure()`
+      → состояние старого каталога пишется в `project_state.json` нового.
+      Фикс — 2.3-мин (блокер переключения каталогов).
+      - `tools/attached_files.py` + `panel.py::load_history/_clear_chat` → вложения
+      в памяти, при переключении теряются, из истории не восстанавливаются.
+      Фикс — 5.6 (блокер сайдбара).
+      - `ui/chat/panel.py::_role_for_mode/_client_and_model` → CHAT→`Role.PLANNER`
+      из пула; второго пути загрузки нет; 12.3/12.4 не заводят `slm.chat_model_id`
+      мимо пула (двойная VRAM).
+      - `core/policy.py::effective_policy` + `ui/menus.py::confirm_web_search_changed`
+      → `confirm` не участвует (подписчиков нет); CHAT web_search auto через
+      `chat_auto_tools`→`_current_session_overrides`. Не кодировать `confirm` в
+      пресеты (12.3).
+      - `core/sandbox.py::SandboxedPathResolver.resolve` → при `root=None` возврат
+      пути ДО проверки секретов. Фикс — 12.3.
+      - `ui/chat/backends.py::reload_slm` + `panel.py::set_project_root/
+      _on_planner_changed/_detect_backends_timer` → четыре пути автозагрузки; флаг
+      12.2 гейтит все; переключение режима в 12.4 не поднимает парк eagerly.
+      - `ui/main_window.py::_create_left_panel/_setup_ui` → слева сейчас дерево,
+      сплиттер [320,800], center stack чат/редактор; `_close_project` отсутствует;
+      строки «Проект: …». Фиксы — 12.1 (`_close_project`) и 12.4 (раскладка/строки).
+      - `ui/dialogs/session_manager_dialog.py::_create_project_from_session` +
+      `config.recent_projects` → создаёт КАТАЛОГ с AGENTS.md; ключ recent_projects.
+      Нейминг/разделение — 12.4.
+      - `fs/intel` (`ProjectIntel.languages`) → есть для авто-подсказки роли в Agent.
+- [ ] Отчёт preflight → `docs/UI_PREFLIGHT.md` (создать): по пункту
+      «подтверждено / расхождение + файл:строка». Правки 12.1–12.4 не начинать до
+      отчёта; расхождения — стоп и доклад.
+- [ ] Нейминг (только UI-строки и новые сущности): «Проект» = логическая группа
+      чатов (реестр 12.1); «Каталог» = папка файлов на диске. Замены: статус
+      «Проект: не открыт»→«Каталог: не открыт»; `project_label`/заголовок окна; меню
+      «Открыть проект…»→«Открыть каталог…»; «Недавние проекты»→«Недавние каталоги»;
+      кнопка диалога сессий «Создать проект из сессии»→«Создать каталог из сессии…»
+      + отдельное «Новый проект (группа)…». Идентификаторы/колонки/ключи
+      (`project_path`, `recent_projects`, `ProjectSettings`) НЕ переименовывать;
+      в docstring пометить «каталог». Новые строки термины не смешивают.
+- [ ] Раскладка: `QSplitter` [сайдбар | центр | каталог]; стартовые размеры
+      20/60/20; правая панель СКРЫТА без каталога (центр ~80%); обе боковые
+      сворачиваемые; дерево (`FileTreeController.tree`) + прогресс индексации
+      переезжают направо; center stack без изменений (чат стр.0 / редактор стр.1);
+      редактор направо не переезжает.
+- [ ] Сайдбар (слева): группы «Проекты» (сворачиваемые, реестр 12.1) → сессии
+      проекта; ниже «Чаты» (global); поиск; «+ Новый чат»; контекст сессии:
+      переименовать/удалить/экспорт/переместить в проект/очистить историю
+      (с подтверждением); подсветка активной; переключение — через семантику 12.1
+      (без сброса истории; каталог грузится/выгружается).
+- [ ] Композер: слева сегмент [Chat|Agent] (Plan скрыт, 12.3); пилюля модели
+      показывает ФАКТ (`_client_and_model`/spec пула) + «не загружена» + кнопка
+      загрузки (12.2); тумблеры Chat «Документы/RAG» и «Чистый диалог» (семантика
+      12.3); «📎» и Send/Stop на месте; смена режима не создаёт сессию и не грузит парк.
+- [ ] Верхняя панель mode-aware: Chat = [📁 каталог][⚙]; Agent = + компактный
+      парк (P/A/2M); роль по умолчанию в ⚙ + авто-подсказка по языкам каталога
+      (`fs/intel`) — совет, не приказ; `ProfilesSelector`/`role_combo`/селектор
+      режима/«Очистить» из верхней панели убраны.
+- [ ] Статус-бар: mode-aware наборы пилюль (Chat: модель/tok/s/net/media;
+      Agent: + coder/git/RAG/tools/budget); пустые «—» скрыты до появления значения;
+      лента событий — пилюля «📡 N», разворачивает существующий `LiveEventsPanel`;
+      `status_label`/`tool_status_label`/рамки — токены `ui.theme` (убрать белую
+      полосу в тёмной теме).
+      Тесты: `tests/ui/test_shell_layout.py`, `tests/ui/test_sessions_sidebar.py`,
+      `tests/ui/test_composer_mode.py`, `tests/ui/test_status_pills_mode.py`,
+      `tests/ui/test_model_fact_pill.py`, `tests/ui/test_theme_tokens_no_hardcode.py`,
+      `tests/ui/test_naming_strings.py`.
+
+Приёмка: preflight-отчёт есть и все блокеры закрыты владельцами; Chat — одна
+модель-факт + тумблеры; Agent — парк/каталог/роль-совет; переключение сессии
+с каталогом не портит индекс (2.3-мин) и сохраняет вложения (5.6); пустой
+правой панели нет; белой полосы в тёмной теме нет; «Очистить» только в меню
+сессии; Plan нет в UI, `AgentMode.PLAN` жив; термины не смешаны.
+При закрытии: AGENTS.md §4 (композиция: слева сессии, справа каталог),
+§12 (нейминг Проект/Каталог; preflight-gate для UI-фаз).
 
 ---
 
@@ -1155,7 +1275,7 @@ research-профиль → `agent_mode="agent"`.
 **Порядок сверху вниз — по соотношению «польза / риск регрессии» с учетом миссии
 автономности и адаптивности.**
 
-4.9 Хранилище LM Studio (1.5–2.5 дня) — общий каталог, миграция, импорт; до 4.8/4.10.
+4.9 Хранилище LM Studio (1.5–2.5 дня) — ✅ реализовано: общий каталог, миграция, импорт; до 4.8/4.10.
 0.3 Tool-calls Qwen3 MoE + диалекты (1–2 дня, включает 4.7.J GBNF) — P0: без вызова
 инструментов MoE-направление бессмысленно. GBNF — только json-диалект.
 12.2 Ленивая загрузка SLM (0.5 дня) — отключить автозагрузку, явный контроль памяти.
@@ -1164,6 +1284,8 @@ research-профиль → `agent_mode="agent"`.
 0.2 Пробелы при стриминге SLM (0.5–1 день) — P0: нечитаемый вывод блокирует всё.
 12.1 Сквозные сессии (2–3 дня) — правая панель, имена, переключение проект/global.
 12.3 Пресеты Chat/Agent, Plan убрать из UI (1–2 дня) — упрощение UX после сессий.
+12.4 Оболочка: сайдбар сессий, раскладка 20/60/20, композер, нейминг (2–3 дня) —
+после 12.1/12.2/12.3/2.3-мин/5.6; preflight-gate до правок.
 11.3 Статический анализ (AST, radon) & Git Intelligence (2–3 дня) — Дает модели
 детерминированную выжимку о коде. Устраняет главную проблему трассировки: нехватку
 достоверных данных.
@@ -1231,6 +1353,11 @@ tool_calls. Эффект заметен в research/coding, риск миним�
 - Заводить второй источник tree-sitter грамматик поверх per-language пакетов (11.3).
 - Индексировать модели по `filename` без `repo` (4.9) — коллизии basename.
 - Считать бенчмарк валидным без `params=`/`device`/`n_ctx_hint` (4.7.B).
+- Начинать UI-правки 12.1–12.4 до preflight-отчёта (12.4): расхождение с ожиданиями
+  = стоп и доклад, не «починить наугад».
+- Смешивать «Проект» (логическая группа чатов) и «Каталог» (папка на диске) в новых
+  строках UI; переименовывать колонки/ключи (`project_path`, `recent_projects`).
+- Показывать пустую правую панель без каталога; добавлять четвёртый источник режима.
 
 ---
 
