@@ -414,9 +414,14 @@ def _render_blocks(text: str, code_blocks: list[str], *, dark: bool = True) -> s
 
         para: list[str] = []
         while i < n and lines[i].strip() and not _is_block_start(lines, i):
-            para.append(lines[i].strip())
+            # [0.2] Не strip'им ведущие пробелы: модель может выравнивать
+            # текст отступами. `white-space: pre-wrap` ниже сохраняет их
+            # (и кратные пробелы) при рендере HTML.
+            para.append(lines[i].expandtabs(4).rstrip())
             i += 1
-        out.append('<p style="margin:8px 0;">' + "<br>".join(_inline(p) for p in para) + "</p>")
+        out.append(
+            '<p style="margin:8px 0; white-space:pre-wrap;">' + "<br>".join(_inline(p) for p in para) + "</p>"
+        )
 
     return "\n".join(out)
 
@@ -534,6 +539,7 @@ class ChatSourcesItem(QWidget):
 def format_source_label(file_path: str, start: int, end: int) -> str:
     """Подпись источника RAG вида ``file:строка`` или ``file:start-end``."""
     return f"{file_path}:{start}-{end}" if end != start else f"{file_path}:{start}"
+
 
 class TextWidget(QTextBrowser):
     """Markdown-текст ответа модели с авто-высотой под содержимое."""

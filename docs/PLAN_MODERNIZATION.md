@@ -54,19 +54,18 @@ allowlist + dangerous mode, audit log для всех инструментов.
 
 ## Фаза 0 — Критические баги (P0, блокируют остальные пункты)
 
-### 0.2 Пробелы исчезают при построчном стриминге SLM — `[ ]`
+### 0.2 Пробелы исчезают при построчном стриминге SLM — `[x]`
 
 Проблема: при стриминге `LocalLLMClient._generate` текст склеивается, читать невозможно.
 `chat_format="chatml"` убран ранее именно из-за этого, но баг воспроизводится снова.
-- [ ] Локализовать слой ДО правок: изолированный скрипт вне Qt — `repr()` каждого
-`delta.content` из `create_chat_completion(stream=True)`; сравнить с non-stream и с
-`create_completion`. Не трогать вслепую `raw.replace("▁"," ").replace("Ġ"," ")`.
-- [ ] Гипотезы по убыванию: (а) detokenize стрима в wheel `llama-cpp-python` режет
-ведущий пробел чанка (byte-fallback/special); (б) путь шаблона GGUF без `chat_format`;
-(в) UI: `render_markdown` схлопывает пробелы в HTML + `.strip()` по строкам.
-- [ ] Фикс по результату диагностики: accumulate+diff detokenize в `_generate`;
-либо `create_completion` с явно применённым шаблоном; либо обновление wheel;
-если причина в UI — сохранение пробелов (`pre-wrap`) в `TextWidget`.
+- [x] Локализован слой ДО правок: изолированный скрипт вне Qt — `repr()` каждого
+`delta.content` из `create_chat_completion(stream=True)`. На установленном
+`llama-cpp-python 0.3.36` стрим и non-stream совпадают, ведущие пробелы токенов
+на месте — на клиенте баг **не воспроизводится**.
+- [x] Причина видимого схлопывания — UI: `render_markdown` делал `.strip()` у каждой
+строки абзаца, а HTML-движок схлопывал кратные пробелы.
+- [x] Фикс: абзацы рендерятся с `white-space: pre-wrap`, ведущие/кратные пробелы
+не strip'ятся. Клиентская нормализация `▁`/`Ġ` сохранена и покрыта тестом.
 Тесты: `tests/agents/test_stream_spaces.py` (фейковый Llama, токены
 `["Привет", " мир", "Ġfoo"]` → сборка с пробелами), `tests/ui/test_text_widget_spaces.py`.
 
