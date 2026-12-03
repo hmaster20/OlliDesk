@@ -986,7 +986,7 @@ class ChatPanel(QWidget, BackendsMixin, ResearchMixin, OllamaModelsMixin):
 
         # [12.2] Явная загрузка локальной модели: в ленивом режиме модель
         # не поднимается при старте, только по этой кнопке или первому запросу.
-        self.load_model_btn = QPushButton("⏻ Загрузить модель")
+        self.load_model_btn = QPushButton("⚡ Загрузить модель")
         self.load_model_btn.setToolTip(
             "Загрузить локальную модель в память.\n"
             "В ленивом режиме (slm.auto_load=false) автозагрузка отключена — "
@@ -1531,7 +1531,7 @@ class ChatPanel(QWidget, BackendsMixin, ResearchMixin, OllamaModelsMixin):
         )
 
     def _update_load_button(self, *_args) -> None:
-        """[12.2] Кнопка «⏻ Загрузить модель» видна, пока модель не в памяти."""
+        """[12.2] Кнопка «⚡ Загрузить модель» видна, пока модель не в памяти."""
         btn = getattr(self, "load_model_btn", None)
         if btn is None:
             return

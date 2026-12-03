@@ -412,7 +412,7 @@ class BackendsMixin:
                 "error": error_msg,
             },
         )
-        # Кнопка «⏻ Загрузить модель» снова доступна для повторной попытки.
+        # Кнопка «⚡ Загрузить модель» снова доступна для повторной попытки.
         self._update_load_button()  # type: ignore[attr-defined]
 
 

@@ -370,11 +370,11 @@ class SLMModelsDialog(QDialog):
         layout.addWidget(self.auto_select_check)
 
         # [12.2] Ленивая загрузка: модель не занимает RAM/VRAM, пока не нужна.
-        self.auto_load_check = QCheckBox("⏻ Загружать модель при старте и открытии проекта")
+        self.auto_load_check = QCheckBox("⚡ Загружать модель при старте и открытии проекта")
         self.auto_load_check.setChecked(self.config.slm.auto_load)
         self.auto_load_check.setToolTip(
             "Выключено (по умолчанию) — ленивый режим: модель поднимается "
-            "только кнопкой «⏻ Загрузить модель» или первым запросом. "
+            "только кнопкой «⚡ Загрузить модель» или первым запросом. "
             "Включено — старая автозагрузка при старте приложения и открытии проекта."
         )
         self.auto_load_check.toggled.connect(self._on_auto_load_toggled)
@@ -1470,7 +1470,7 @@ class SLMModelsDialog(QDialog):
         save_config(self.config)
         self._changed = True
         if checked:
-            self.status_label.setText("⏻ Автозагрузка при старте включена.")
+            self.status_label.setText("⚡ Автозагрузка при старте включена.")
         else:
             self.status_label.setText("💤 Ленивый режим: модель грузится по требованию.")
 
