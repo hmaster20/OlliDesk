@@ -880,7 +880,8 @@ uv run pytest --cov=agents --cov=core --cov=fs --cov=state --cov=tools --cov=ui 
   `test_run_tests.py` (10.2), `test_find_references.py` (10.3),
   `test_stale_check.py` (10.9), `test_snapshot.py` (10.9),
   `test_git_ops.py`, `test_git_commit.py` (9.4), `test_lsp_diagnostics.py` (10.8),
-  `test_browser_ops.py` (2.11), `test_web_search_chain.py` (2.13), `test_mcp_ops.py` (7).
+  `test_browser_ops.py` (2.11), `test_web_search_chain.py` (2.13), `test_mcp_ops.py` (7),
+  `test_registry_unique.py` (0.4).
 - **ui:** `test_tool_confirmation_coerce.py`, `test_auto_scroll.py`, `test_theme_tokens.py`,
   `test_tool_call_card.py`, `test_activity_state.py`, `test_command_registry.py`,
   `test_collapsed_placeholder.py`, `test_chat_commands.py`, `test_chat_export.py`,

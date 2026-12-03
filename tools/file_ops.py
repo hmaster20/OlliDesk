@@ -254,14 +254,6 @@ def list_directory(path: str, project_root: str = "") -> str:
                     files.append(f"  {entry.name} — {_format_size(entry.stat().st_size)}")
             except OSError:
                 (dirs if entry.is_dir() else files).append(f"  {entry.name}")
-            try:
-                ...
-                if entry.is_dir():
-                    dirs.append(f"  {entry.name}/ — {_count_entries(entry)} элементов")
-                else:
-                    files.append(f"  {entry.name} — {_format_size(entry.stat().st_size)}")
-            except OSError:
-                (dirs if entry.is_dir() else files).append(f"  {entry.name}")
 
         total = len(dirs) + len(files)
         if total == 0:

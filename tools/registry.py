@@ -63,9 +63,7 @@ ALL_TOOLS: list[Callable[..., Any]] = [
     # shell_ops
     shell_ops.run_shell_command,
     test_ops.run_tests,
-    codebase_search.search_codebase,
     codebase_search.find_references,
-    shell_ops.run_shell_command,
     # [2.11] browser_*
     browser_ops.browser_open,
     browser_ops.browser_snapshot,

@@ -113,6 +113,14 @@ class TestListDirectory:
         assert result.index("Каталоги:") < result.index("Файлы:")
         assert result.index("  src/") < result.index("  aaa.txt")
 
+    def test_entries_are_not_duplicated(self, temp_project: Path):
+        """0.4: каждая запись выводится ровно один раз (раньше — дважды)."""
+        (temp_project / "unique.txt").write_text("x")
+        lines = list_directory(".", project_root=str(temp_project)).splitlines()
+        assert sum(line.startswith("  src/") for line in lines) == 1
+        assert sum(line.startswith("  tests/") for line in lines) == 1
+        assert sum(line.startswith("  unique.txt") for line in lines) == 1
+
     def test_service_dirs_are_hidden(self, temp_project: Path):
         (temp_project / "bin").mkdir()
         (temp_project / "node_modules").mkdir()
