@@ -286,6 +286,7 @@ class ResearchMixin:
         self._orchestrator = None
         self._pool_load_failed = False
         self._update_pipeline_status()
+        self._update_load_button()
         logger.info("SLM pipeline сброшен — будет пересоздан при следующем запросе")
 
     @Slot(object)
@@ -344,9 +345,15 @@ class ResearchMixin:
             )
             self.status_label.setText("✅ Пайплайн готов (planner + analyst)")
             self._update_pipeline_status()
+            self._update_load_button()
 
             if self._pipeline_selectors is not None:
                 self._pipeline_selectors.update_from_pool(pool)
+
+            if getattr(self, "_pending_send_text", None):
+                from PySide6.QtCore import QTimer
+
+                QTimer.singleShot(0, self._resume_pending_send)
         except Exception as e:
             logger.exception("Не удалось создать Orchestrator")
             self._on_pool_error(f"Orchestrator init: {e}")
@@ -372,6 +379,10 @@ class ResearchMixin:
                 logger.debug("aclose пула после ошибки упал", exc_info=True)
         self.status_label.setText(f"⚠️ Оркестратор недоступен (ReAct продолжит работу): {error_msg[:100]}")
         self._update_pipeline_status()
+        self._update_load_button()
+        # Отложенный запрос не должен «зависнуть»: пробуем одиночную модель.
+        if getattr(self, "_pending_send_text", None) and not self._slm_loading:
+            self.load_slm_now()
 
     @Slot(object)
     def _on_orchestrator_result(self, result: RunResult) -> None:

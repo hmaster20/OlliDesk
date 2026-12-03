@@ -1547,8 +1547,13 @@ def download_embed_model(target_dir: Path | None = None) -> Path | None:
 # ---------------------------------------------------------------------------
 
 
-def get_model_paths() -> tuple[Path | None, Path | None]:
-    """Возвращает info-aware пути (chat_path, embed_path) для активной SLM."""
+def get_model_paths(selected_info: SLMModelInfo | None = None) -> tuple[Path | None, Path | None]:
+    """Возвращает info-aware пути (chat_path, embed_path) для активной SLM.
+
+    Args:
+        selected_info: Явно выбранная модель (например, результат автовыбора
+            без записи в конфиг). ``None`` — брать ``slm.selected_model``.
+    """
     chat_path: Path | None = None
     embed_path: Path | None = None
 
@@ -1556,7 +1561,7 @@ def get_model_paths() -> tuple[Path | None, Path | None]:
         from core.config import load_config
 
         cfg = load_config()
-        info = cfg.slm.get_selected_info()
+        info = selected_info if selected_info is not None else cfg.slm.get_selected_info()
         if info is not None:
             chat_path = _resolve_model_path(info.file, repo_id=info.repo)
 

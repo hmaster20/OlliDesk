@@ -265,6 +265,8 @@ class ChatPanel(QWidget, BackendsMixin, ResearchMixin, OllamaModelsMixin):
         self._research_cancelled: bool = False
         self._pending_final_answer: str = ""
         self._last_research_summary: dict | None = None
+        # [12.2] Текст запроса, ожидающего ленивой загрузки SLM.
+        self._pending_send_text: str | None = None
 
         self._generating = False
         self._last_run_params: dict | None = None  # для кнопки «Продолжить»
@@ -291,7 +293,6 @@ class ChatPanel(QWidget, BackendsMixin, ResearchMixin, OllamaModelsMixin):
         self._router.set_ollama(self._ollama_client)
         self._rule_based = RuleBasedFallback(weather_tool=get_weather)
         self._router.set_rule_based(self._rule_based)
-        self._apply_backend_config()
         self._slm_client: LocalLLMClient | None = None
         self._slm_loading = False
         self._slm_model_name = ""
@@ -302,6 +303,9 @@ class ChatPanel(QWidget, BackendsMixin, ResearchMixin, OllamaModelsMixin):
         self._orchestrator: Orchestrator | None = None
         self._pool_load_thread: _ModelPoolLoadThread | None = None
         self._pool_load_failed: bool = False
+        # Применяем конфиг бэкендов только после инициализации полей:
+        # _emit_backend_status → _active_backend_label читает _slm_client/_model_pool.
+        self._apply_backend_config()
         self._ollama_check_thread: _OllamaCheckThread | None = None
         self._pipeline_selectors: PipelineSelectors | None = None
         self._profiles_selector: ProfilesSelector | None = None
@@ -980,6 +984,23 @@ class ChatPanel(QWidget, BackendsMixin, ResearchMixin, OllamaModelsMixin):
         self.model_status_label.setStyleSheet("font-size: 12px; padding: 4px 8px; color: gray;")
         top_bar.addWidget(self.model_status_label)
 
+        # [12.2] Явная загрузка локальной модели: в ленивом режиме модель
+        # не поднимается при старте, только по этой кнопке или первому запросу.
+        self.load_model_btn = QPushButton("⏻ Загрузить модель")
+        self.load_model_btn.setToolTip(
+            "Загрузить локальную модель в память.\n"
+            "В ленивом режиме (slm.auto_load=false) автозагрузка отключена — "
+            "модель занимает RAM/VRAM только когда нужна."
+        )
+        self.load_model_btn.setStyleSheet("font-size: 12px; padding: 3px 8px;")
+        self.load_model_btn.clicked.connect(self.load_slm_now)
+        self.load_model_btn.setVisible(False)
+        top_bar.addWidget(self.load_model_btn)
+
+        # Состояние кнопки зависит от того, загружена ли модель; любой
+        # статус бэкенда (включая «не загружена») обновляет её.
+        self.backend_status_changed.connect(self._update_load_button)
+
         # [9.3] Селекторы Planner/Analyst (заменяют pipeline_status_label).
         # ComboBox'ы заполняются из текущего конфига; кнопка «⋯» открывает
         # SLMModelsDialog; выбор сохраняется в config.yaml.
@@ -1483,6 +1504,51 @@ class ChatPanel(QWidget, BackendsMixin, ResearchMixin, OllamaModelsMixin):
         if hasattr(self, "continue_btn"):
             self.continue_btn.setVisible(False)
 
+    def _should_defer_for_slm(self) -> bool:
+        """[12.2] Нужно ли поднять локальную модель перед выполнением запроса.
+
+        Ленивый режим: модель не в памяти → запрос откладывается, пока она
+        не загрузится. Ollama, реально обслуживающая запрос, отменяет
+        необходимость в SLM.
+
+        Returns:
+            True, если запрос надо придержать до загрузки SLM.
+        """
+        if self._slm_client is not None or self._model_pool is not None:
+            return False
+        try:
+            from core.config import load_config
+
+            cfg = load_config()
+        except Exception:
+            return False
+        if not cfg.slm.enabled:
+            return False
+        if "local_slm" not in cfg.backends.enabled:
+            return False
+        return not (
+            "ollama" in cfg.backends.enabled and self._router.active_backend == BackendType.OLLAMA
+        )
+
+    def _update_load_button(self, *_args) -> None:
+        """[12.2] Кнопка «⏻ Загрузить модель» видна, пока модель не в памяти."""
+        btn = getattr(self, "load_model_btn", None)
+        if btn is None:
+            return
+        loaded = self._slm_client is not None or self._model_pool is not None
+        btn.setVisible(self._config_slm_enabled() and not loaded)
+        btn.setEnabled(not self._slm_loading)
+
+    def _resume_pending_send(self) -> None:
+        """[12.2] Выполняет запрос, отложенный до ленивой загрузки SLM."""
+        text = self._pending_send_text
+        self._pending_send_text = None
+        if not text:
+            return
+        logger.info("Ленивая загрузка: модель готова — выполняю отложенный запрос")
+        self.input_edit.setPlainText(text)
+        self._send_message()
+
     def _send_message(self):
         if self._generating:
             return
@@ -1509,6 +1575,21 @@ class ChatPanel(QWidget, BackendsMixin, ResearchMixin, OllamaModelsMixin):
         parsed = self._extract_path_command(text)
         if parsed is not None:
             self._handle_path_command(*parsed)
+            return
+
+        # [12.2] Ленивая загрузка: модель не в памяти → придерживаем запрос,
+        # поднимаем модель и продолжим после `_on_slm_loaded`.
+        if self._should_defer_for_slm():
+            self._pending_send_text = text
+            self.status_label.setText("⏳ Загружаю локальную модель для запроса…")
+            if self._pool_load_thread is not None and self._pool_load_thread.isRunning():
+                # Парк уже грузится (меню «Предзагрузить») — не поднимаем
+                # второй экземпляр весов, ждём существующий поток.
+                self._show_activity("⏳ Жду загрузки пайплайна…")
+            elif not self._slm_loading:
+                self.load_slm_now()
+            else:
+                self._show_activity("⏳ Жду загрузки локальной модели…")
             return
 
         self._create_session()
@@ -2966,7 +3047,12 @@ class ChatPanel(QWidget, BackendsMixin, ResearchMixin, OllamaModelsMixin):
         if self._pipeline_selectors is not None:
             self._pipeline_selectors.set_project_path(project_root)
         self.reset_pipeline()
-        if project_root and (self._profile is None or self._profile.id != "learning"):
+        # [12.2] В ленивом режиме открытие проекта НЕ поднимает парк моделей.
+        if (
+            project_root
+            and (self._profile is None or self._profile.id != "learning")
+            and self._slm_autoload_enabled()
+        ):
             QTimer.singleShot(1500, self._ensure_orchestrator)
         self._update_pipeline_status()
 
@@ -3188,7 +3274,8 @@ class ChatPanel(QWidget, BackendsMixin, ResearchMixin, OllamaModelsMixin):
         logger.info(f"Pipeline: planner={model_id or '(авто)'} — reset_pipeline")
         self.reset_pipeline()
         self._update_pipeline_status()
-        if self.project_root:
+        # [12.2] В ленивом режиме смена planner не поднимает парк моделей.
+        if self.project_root and self._slm_autoload_enabled():
             QTimer.singleShot(100, self._ensure_orchestrator)
 
     @Slot(str)
@@ -3380,7 +3467,10 @@ class ChatPanel(QWidget, BackendsMixin, ResearchMixin, OllamaModelsMixin):
         elif backend == BackendType.LOCAL_SLM:
             self._dashboard.set_backend("slm", "SLM", self._slm_model_name or "локальная")
         elif backend == BackendType.RULE_BASED:
-            self._dashboard.set_backend("rule", "Резерв", "без LLM")
+            if self._slm_client is None and self._model_pool is None and self._config_slm_enabled():
+                self._dashboard.set_backend("idle", "SLM", "не загружена (ленивый режим)")
+            else:
+                self._dashboard.set_backend("rule", "Резерв", "без LLM")
         else:
             self._dashboard.set_backend("none", "Нет", "—")
         if self._orchestrator is not None and self._model_pool is not None:

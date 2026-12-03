@@ -359,15 +359,26 @@ class SLMModelsDialog(QDialog):
         self.status_label.setStyleSheet("color: #888; font-size: 12px;")
         layout.addWidget(self.status_label)
 
-        self.auto_select_check = QCheckBox("🔁 Автовыбор модели при запуске (по железу и свободной VRAM)")
+        self.auto_select_check = QCheckBox("🔁 Автовыбор модели при загрузке (по железу и свободной VRAM)")
         self.auto_select_check.setChecked(self.config.slm.auto_select_model)
         self.auto_select_check.setToolTip(
-            "Если выключено — при старте приложения загружается модель, "
-            "явно выбранная в этом окне. Если включено — модель может быть "
-            "подменена автоматически по свободной VRAM и RAM."
+            "Если выключено — загружается модель, явно выбранная в этом окне. "
+            "Если включено — модель может быть подменена автоматически по "
+            "свободной VRAM и RAM (только на этот запуск, без записи в конфиг)."
         )
         self.auto_select_check.toggled.connect(self._on_auto_select_toggled)
         layout.addWidget(self.auto_select_check)
+
+        # [12.2] Ленивая загрузка: модель не занимает RAM/VRAM, пока не нужна.
+        self.auto_load_check = QCheckBox("⏻ Загружать модель при старте и открытии проекта")
+        self.auto_load_check.setChecked(self.config.slm.auto_load)
+        self.auto_load_check.setToolTip(
+            "Выключено (по умолчанию) — ленивый режим: модель поднимается "
+            "только кнопкой «⏻ Загрузить модель» или первым запросом. "
+            "Включено — старая автозагрузка при старте приложения и открытии проекта."
+        )
+        self.auto_load_check.toggled.connect(self._on_auto_load_toggled)
+        layout.addWidget(self.auto_load_check)
 
         btn_layout = QHBoxLayout()
 
@@ -1452,6 +1463,16 @@ class SLMModelsDialog(QDialog):
             self.status_label.setText("🔁 Автовыбор включён.")
         else:
             self.status_label.setText("📌 Автовыбор выключен.")
+
+    def _on_auto_load_toggled(self, checked: bool) -> None:
+        """[12.2] Сохраняет выбор режима загрузки модели (ленивый/авто)."""
+        self.config.slm.auto_load = checked
+        save_config(self.config)
+        self._changed = True
+        if checked:
+            self.status_label.setText("⏻ Автозагрузка при старте включена.")
+        else:
+            self.status_label.setText("💤 Ленивый режим: модель грузится по требованию.")
 
     def _activate_selected(self):
         info = self._current_model_info()

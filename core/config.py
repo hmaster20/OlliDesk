@@ -695,6 +695,9 @@ class SLMConfig(BaseModel):
 
     # --- Режим автоматической оптимизации ---
     auto_select_model: bool = True
+    # [12.2] Ленивая загрузка: при False модель не поднимается при старте и
+    # открытии проекта. Загрузка — явной кнопкой или первым запросом.
+    auto_load: bool = False
     auto_tune: bool = True
     prefer_vram_fit: bool = True
 

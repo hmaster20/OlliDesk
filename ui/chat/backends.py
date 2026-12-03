@@ -87,10 +87,38 @@ class BackendsMixin:
             f"модель будет перечитана из конфига (автовыбор пропущен)"
         )
         self.reset_pipeline()  # type: ignore[attr-defined]
+        if not self._slm_autoload_enabled():
+            logger.info("reload_slm: auto_load=false — модель остаётся выгруженной")
+            self.status_label.setText("💤 Локальная модель не загружена (ленивый режим)")
+            self._emit_backend_status()
+            return
         self.status_label.setText("⏳ Перезагрузка локальной модели...")
         QTimer.singleShot(50, lambda: self._detect_and_load_slm(skip_auto_select=True))
         if getattr(self, "project_root", ""):
             QTimer.singleShot(1500, self._ensure_orchestrator)  # type: ignore[attr-defined]
+
+    def _slm_autoload_enabled(self) -> bool:
+        """Флаг ``slm.auto_load``; при ошибке конфига — ленивый режим.
+
+        Returns:
+            True, если модель можно поднимать автоматически.
+        """
+        try:
+            from core.config import load_config
+
+            return bool(load_config().slm.auto_load)
+        except Exception as e:
+            logger.debug(f"auto_load: конфиг недоступен ({e}) — считаю False")
+            return False
+
+    def load_slm_now(self) -> None:
+        """Явная загрузка локальной модели (кнопка или первый запрос).
+
+        Действует независимо от ``slm.auto_load``, но не меняет
+        ``selected_model`` в конфиге.
+        """
+        logger.info("SLM: явная загрузка по запросу пользователя")
+        self._detect_and_load_slm(skip_auto_select=True)
 
     def _detect_and_load_slm(self, skip_auto_select: bool = False) -> None:
         """Автовыбор модели + автооптимизация параметров, затем загрузка."""
@@ -114,34 +142,35 @@ class BackendsMixin:
                 "SLM: автовыбор пропущен (после ручного переключения модели). "
                 "Загружается selected_model из конфига."
             )
+            selected_info = cfg.slm.get_selected_info() if cfg is not None else None
         elif cfg is not None and cfg.slm.auto_select_model:
             chosen = select_best_model(prefer_vram=cfg.slm.prefer_vram_fit)
             if chosen is not None and chosen.id != cfg.slm.selected_model:
-                logger.info(f"Автовыбор SLM: '{cfg.slm.selected_model}' → '{chosen.id}'")
-                cfg.slm.selected_model = chosen.id
-                try:
-                    from core.config import save_config
-
-                    save_config(cfg)
-                except Exception as e:
-                    logger.warning(f"Не удалось сохранить автовыбор в конфиг: {e}")
+                logger.info(
+                    f"Автовыбор SLM: '{cfg.slm.selected_model}' → '{chosen.id}' "
+                    "(только на этот запуск, без записи в конфиг)"
+                )
+                selected_info = chosen
             else:
                 logger.info(
                     f"SLM: автовыбор подтвердил сохранённый выбор (selected_model='{cfg.slm.selected_model}')"
                 )
+                selected_info = cfg.slm.get_selected_info()
         elif cfg is not None:
             logger.info(
                 f"SLM: используется сохранённый выбор "
                 f"(selected_model='{cfg.slm.selected_model}', "
                 f"auto_select_model=false)"
             )
+            selected_info = cfg.slm.get_selected_info()
         else:
             logger.info(
                 "SLM: конфиг недоступен, автовыбор не выполнялся "
                 "(будет использована модель из get_model_paths)"
             )
+            selected_info = None
 
-        chat_path, embed_path = get_model_paths()
+        chat_path, embed_path = get_model_paths(selected_info)
         if not chat_path:
             if self._config_slm_enabled():
                 logger.warning(
@@ -162,7 +191,7 @@ class BackendsMixin:
         except Exception as e:
             logger.warning(f"SLM-оптимизатор упал, загружаю с параметрами из конфига: {e}")
             params = None
-        self._load_slm_async(chat_path, embed_path, params=params)
+        self._load_slm_async(chat_path, embed_path, params=params, selected_info=selected_info)
 
     def _config_slm_enabled(self) -> bool:
         """True, если SLM разрешена в конфиге (fallback True при ошибке)."""
@@ -203,7 +232,12 @@ class BackendsMixin:
             logger.debug("Ollama не в enabled-списке — пропускаю проверку и автоактивацию")
             self._router.set_ollama_available(False)
 
-        self._detect_and_load_slm()
+        if self._slm_autoload_enabled():
+            self._detect_and_load_slm()
+        else:
+            logger.info("SLM: auto_load=false — автозагрузка при старте отключена")
+            self.status_label.setText("💤 Локальная модель не загружена (ленивый режим)")
+            self._emit_backend_status()
         self._update_model_selector_visibility()
 
     def _active_backend_label(self) -> str:
@@ -223,6 +257,8 @@ class BackendsMixin:
             name = self._slm_model_name or "локальная модель"
             return f"🖥 Локально · {name}"
         if backend == BackendType.RULE_BASED:
+            if self._slm_client is None and self._model_pool is None and self._config_slm_enabled():
+                return "💤 SLM не загружена"
             return "⚠️ Резерв (без LLM)"
         return "⛔ Нет доступного бэкенда"
 
@@ -275,12 +311,17 @@ class BackendsMixin:
                 "load_ms": round(float(getattr(client, "load_ms", 0.0) or 0.0), 2),
             },
         )
+        if getattr(self, "_pending_send_text", None):
+            from PySide6.QtCore import QTimer
+
+            QTimer.singleShot(0, self._resume_pending_send)  # type: ignore[attr-defined]
 
     def _load_slm_async(
         self,
         chat_path: Path,
         embed_path: Path | None,
         params=None,
+        selected_info=None,
     ) -> None:
         """Запускает загрузку SLM в фоновом потоке."""
         if self._slm_loading or self._slm_client is not None:
@@ -306,7 +347,7 @@ class BackendsMixin:
                     )
                 else:
                     n_gpu_layers = slm.n_gpu_layers
-            info = slm.get_selected_info()
+            info = selected_info if selected_info is not None else slm.get_selected_info()
             if info is not None:
                 self._slm_model_name = info.display_name
                 self._slm_model_id = info.id
@@ -321,14 +362,14 @@ class BackendsMixin:
                 "path": str(chat_path),
             },
         )
-        selected_info = None
-        try:
-            from core.config import load_config as _load_cfg
+        if selected_info is None:
+            try:
+                from core.config import load_config as _load_cfg
 
-            _cfg = _load_cfg()
-            selected_info = _cfg.slm.get_selected_info()
-        except Exception:
-            pass
+                _cfg = _load_cfg()
+                selected_info = _cfg.slm.get_selected_info()
+            except Exception:
+                pass
         is_thinking = bool(selected_info.is_thinking) if selected_info else False
         tool_dialect = selected_info.tool_dialect if selected_info else ""
 
@@ -358,6 +399,12 @@ class BackendsMixin:
         self._slm_loading = False
         logger.error(f"Ошибка загрузки SLM: {error_msg}")
         self.status_label.setText(f"⚠️ SLM недоступна: {error_msg}")
+        if getattr(self, "_pending_send_text", None):
+            self._pending_send_text = None
+            self._add_message(  # type: ignore[attr-defined]
+                "system",
+                "⚠️ Не удалось загрузить локальную модель — запрос не выполнен.",
+            )
         emit_event(
             EventKind.SLM_FAILED.value,
             {
@@ -365,6 +412,8 @@ class BackendsMixin:
                 "error": error_msg,
             },
         )
+        # Кнопка «⏻ Загрузить модель» снова доступна для повторной попытки.
+        self._update_load_button()  # type: ignore[attr-defined]
 
 
 __all__ = ["BackendsMixin"]
