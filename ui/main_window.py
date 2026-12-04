@@ -1621,7 +1621,8 @@ class MainWindow(QMainWindow):
         if hasattr(self, "indexing_controller"):
             self.indexing_controller.stop()
         if hasattr(self, "chat_panel") and self.chat_panel:
-            self.chat_panel._stop_generation()
+            # [2.3] closeEvent: отмена + ожидание, без terminate().
+            self.chat_panel._stop_generation(allow_terminate=False)
 
     def _open_model_manager(self):
         from ui.dialogs.model_manager_dialog import ModelManagerDialog

@@ -1424,7 +1424,34 @@ class ChatPanel(QWidget, BackendsMixin, ResearchMixin, OllamaModelsMixin):
         else:
             self._send_message()
 
-    def _stop_generation(self):
+    def _stop_agent_thread(self, *, timeout_ms: int, allow_terminate: bool) -> None:
+        """Отменяет asyncio-task агента и ждёт завершения QThread.
+
+        `request_cancel()` выставляет кооперативный флаг, будит ожидание
+        подтверждения инструмента и вызывает `Task.cancel()` в loop потока.
+        `terminate()` — только аварийный fallback для кнопки «Стоп»; при
+        закрытии окна он запрещён, чтобы не испортить состояние asyncio.
+        """
+        thread = self._agent_thread
+        if thread is None or not thread.isRunning():
+            return
+        if hasattr(thread, "request_cancel"):
+            thread.request_cancel()
+        elif getattr(thread, "client", None) is not None:
+            thread.client.cancel_request()
+        if thread.wait(timeout_ms):
+            return
+        if allow_terminate:
+            logger.warning("AgentChatThread не остановился после cancel+wait; terminate()")
+            thread.terminate()
+            thread.wait(500)
+        else:
+            logger.warning(
+                "AgentChatThread не остановился за %.1f с; terminate() запрещён, поток завершится в фоне",
+                timeout_ms / 1000,
+            )
+
+    def _stop_generation(self, *, allow_terminate: bool = True):
         """Останавливает генерацию с сохранением визуального лога.
 
         Семантика: Стоп = отмена, но информация НЕ теряется:
@@ -1445,8 +1472,7 @@ class ChatPanel(QWidget, BackendsMixin, ResearchMixin, OllamaModelsMixin):
                 self._pool_load_thread.terminate()
                 self._pool_load_thread.wait(500)
 
-        if self._agent_thread and self._agent_thread.isRunning() and self._agent_thread.client:
-            self._agent_thread.client.cancel_request()
+        self._stop_agent_thread(timeout_ms=3000, allow_terminate=allow_terminate)
 
         if hasattr(self, "_web_thread") and self._web_thread and self._web_thread.isRunning():
             self._web_thread.quit()
@@ -1461,13 +1487,6 @@ class ChatPanel(QWidget, BackendsMixin, ResearchMixin, OllamaModelsMixin):
             if self._rag_thread.isRunning():
                 self._rag_thread.terminate()
                 self._rag_thread.wait(500)
-
-        if self._agent_thread and self._agent_thread.isRunning():
-            self._agent_thread.quit()
-            self._agent_thread.wait(1000)
-            if self._agent_thread.isRunning():
-                self._agent_thread.terminate()
-                self._agent_thread.wait(500)
 
         if self._last_assistant_widget is not None:
             self._last_assistant_widget.reasoning_panel().mark_interrupted(
@@ -1526,9 +1545,7 @@ class ChatPanel(QWidget, BackendsMixin, ResearchMixin, OllamaModelsMixin):
             return False
         if "local_slm" not in cfg.backends.enabled:
             return False
-        return not (
-            "ollama" in cfg.backends.enabled and self._router.active_backend == BackendType.OLLAMA
-        )
+        return not ("ollama" in cfg.backends.enabled and self._router.active_backend == BackendType.OLLAMA)
 
     def _update_load_button(self, *_args) -> None:
         """[12.2] Кнопка «⚡ Загрузить модель» видна, пока модель не в памяти."""
@@ -3212,6 +3229,9 @@ class ChatPanel(QWidget, BackendsMixin, ResearchMixin, OllamaModelsMixin):
 
     def shutdown(self) -> None:
         """Вызывается MainWindow.closeEvent — освобождает ресурсы."""
+        # [2.3] Закрытие окна: отмена без terminate(), чтобы не разрушить
+        # asyncio-loop. Если поток не успел — только предупреждение.
+        self._stop_agent_thread(timeout_ms=5000, allow_terminate=False)
         if self._qt_event_bus is not None:
             with contextlib.suppress(Exception):
                 self._qt_event_bus.shutdown()

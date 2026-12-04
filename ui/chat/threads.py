@@ -146,16 +146,73 @@ class AgentChatThread(QThread):
         self._tool_event = threading.Event()
         self._research_mode: bool = False
         self.tool_service = tool_service
+        # [2.3] Кооперативная/асинхронная отмена: UI-поток выставляет
+        # cancel_request() на клиенте и дополнительно отменяет asyncio-task,
+        # чтобы прервать ожидание на стриме/инструменте без terminate().
+        self._loop: asyncio.AbstractEventLoop | None = None
+        self._asyncio_task: asyncio.Task[Any] | None = None
+        self._cancel_requested = threading.Event()
+        self._cancel_emitted = False
 
     def respond_to_tool(self, approved: bool, arguments: dict | None = None):
         self._tool_response = (approved, arguments)
         self._tool_event.set()
 
+    def request_cancel(self) -> None:
+        """Кооперативно отменяет текущий запрос.
+
+        Всегда выставляет флаг на клиенте (проверяется между токенами).
+        Если агент ждёт подтверждения инструмента, снимаем блокировку
+        отрицательным ответом. Если asyncio-task уже создана —
+        дополнительно `cancel()` на её loop, чтобы прервать ожидание на
+        `await` (стрим/инструмент/сетевой вызов).
+        """
+        self._cancel_requested.set()
+        if hasattr(self.client, "cancel_request"):
+            self.client.cancel_request()
+        # Разблокировать _on_tool_request, если он ждёт пользователя.
+        if self._tool_response is None:
+            self._tool_response = (False, None)
+        self._tool_event.set()
+        loop = self._loop
+        task = self._asyncio_task
+        if loop is None or task is None or task.done():
+            return
+
+        def _cancel() -> None:
+            if not task.done():
+                task.cancel()
+
+        try:
+            loop.call_soon_threadsafe(_cancel)
+        except RuntimeError:
+            # Loop уже закрыт — кооперативного флага достаточно.
+            logger.debug("AgentChatThread.request_cancel: loop закрыт")
+
+    def _emit_cancel_finished(self) -> None:
+        """Один раз сообщает UI об отмене (в т.ч. до старта задачи)."""
+        if self._cancel_emitted:
+            return
+        self._cancel_emitted = True
+        payload = {
+            "finish_reason": "user_cancel",
+            "budget": None,
+            "iterations": 0,
+            "elapsed_s": 0.0,
+        }
+        emit_event(EventKind.AGENT_FINISHED.value, payload)
+        self.agent_finished.emit(payload)
+
     async def _on_tool_request(self, name: str, description: str, arguments: dict) -> bool:
+        # Новый запрос всегда ждёт свежего решения пользователя; иначе
+        # ответ от предыдущего tool-call мог бы примениться автоматически.
+        self._tool_response = None
+        if self._cancel_requested.is_set() or getattr(self.client, "is_cancelled", False):
+            return False
         args_json = json.dumps(arguments, ensure_ascii=False)
         self.tool_call_detected.emit(name, description, args_json)
         self._tool_event.clear()
-        await asyncio.get_event_loop().run_in_executor(None, self._tool_event.wait)
+        await asyncio.get_running_loop().run_in_executor(None, self._tool_event.wait)
         approved, modified_args = self._tool_response or (False, None)
         if modified_args:
             arguments.clear()
@@ -163,7 +220,32 @@ class AgentChatThread(QThread):
         return approved
 
     def run(self):
-        asyncio.run(self._run_agent())
+        loop = asyncio.new_event_loop()
+        asyncio.set_event_loop(loop)
+        self._loop = loop
+        try:
+            task = loop.create_task(self._run_agent())
+            self._asyncio_task = task
+            # Отмена могла прийти между create_task() и сохранением ссылки.
+            if self._cancel_requested.is_set():
+                task.cancel()
+            loop.run_until_complete(task)
+        except asyncio.CancelledError:
+            logger.info("AgentChatThread: asyncio-task отменена")
+            self._emit_cancel_finished()
+        finally:
+            self._asyncio_task = None
+            try:
+                pending = [task for task in asyncio.all_tasks(loop) if not task.done()]
+                for task in pending:
+                    task.cancel()
+                if pending:
+                    loop.run_until_complete(asyncio.gather(*pending, return_exceptions=True))
+                loop.run_until_complete(loop.shutdown_asyncgens())
+            finally:
+                asyncio.set_event_loop(None)
+                loop.close()
+                self._loop = None
 
     # ------------------------------------------------------------------
     # Роутинг: Orchestrator (research) → AgentLoop (обычный)
@@ -180,6 +262,10 @@ class AgentChatThread(QThread):
                     logger.warning(f"inbox.claim: id={self.inbox_id[:8]}… не pending (возможно, уже забрали)")
             except Exception:
                 logger.debug("inbox.claim упал", exc_info=True)
+
+        if self._cancel_requested.is_set():
+            self._emit_cancel_finished()
+            return
 
         last_user = next(
             (m for m in reversed(self.messages_history) if m.role == "user"),
@@ -322,6 +408,10 @@ class AgentChatThread(QThread):
                 self.research_summary_ready.emit(summary)
 
             self.finish_received.emit(result)
+        except asyncio.CancelledError:
+            logger.info("AgentChatThread: запрос отменён (CancelledError)")
+            self._emit_cancel_finished()
+            raise
         except AgentIterationLimitError:
             # [2.10] Это уже не «лимит итераций» в старом смысле, а
             # hard ceiling (safety net). UI показывает «⏸ Предел шагов»

@@ -115,7 +115,8 @@ gpt-oss: harmony-каналы (`<|channel|>…to=functions…<|message|>`).
 `IndexingController._on_thread_finished` без повторного `scan_project` на GUI-потоке;
 `GitStatusDelegate._do_refresh` — на `QThreadPool` + `_GitStatusWorker`;
 `_stop_all_threads` без `new_event_loop`; `IndexingThread.state_ready` отдаёт готовое
-состояние из worker'а.
+состояние из worker'а; `AgentChatThread` хранит `_asyncio_task` и отменяет её по «Стоп»,
+закрытие окна — `request_cancel()` + `wait()` без `terminate()`.
 
 - [ ] **Единый `ThreadPool`/`TaskManager` вместо независимых `QThread`-классов.**
       Сейчас в `ui/chat/threads.py`: `AgentChatThread`, `RagSearchThread`, `WebSearchThread`,
@@ -134,18 +135,17 @@ gpt-oss: harmony-каналы (`<|channel|>…to=functions…<|message|>`).
       отписка сигналов при `configure()`. Реализовано в `IndexingController`:
       `generation` + проверка `sender()`, отсоединение/удержание старых потоков.
       Полный вариант — `IndexingProcess` (ниже), остаётся в 2.3.
-- [ ] **Гарантированная отмена `asyncio`-задач** (`asyncio.Task.cancel()`) вместо флага
-      `cancel_request()`. Сейчас отмена кооперативная (флаг), при утечке фоновой задачи
-      она доработает до конца и «съест» такт модели. Задача: в `AgentChatThread` держать
-      `_asyncio_task` и `cancel()` по кнопке «Стоп».
+- [x] **Гарантированная отмена `asyncio`-задач** (`asyncio.Task.cancel()`) вместо флага
+      `cancel_request()`. `AgentChatThread` держит `_asyncio_task`, `request_cancel()`
+      кооперативно будит ожидание tool-подтверждения и вызывает `Task.cancel()` в loop
+      потока. Регрессия: `tests/ui/test_agent_thread_cancel.py`.
 - [~] **`PullThread` → `_DownloadThread`.** `model_manager_dialog.py::PullThread` дублирует
       `slm_models_dialog.py::_DownloadThread` (оба делают `ollama pull` / HF-скачивание).
       Объединить в один поток + запись в `slm_models.yaml`.
-- [ ] **Корректно отменять/удалять потоки при закрытии окна** (`closeEvent`).
-      Сейчас `_stop_all_threads` вызывает `quit()`+`wait(1000)`+`terminate()` — при
-      `terminate()` состояние `asyncio`-цикла может быть испорчено. Правило:
-      `AgentChatThread` при `closeEvent` — только `cancel()` + `wait()` без `terminate()`;
-      если не выходит за 5 с — предупреждение, но не убийство.
+- [x] **Корректно отменять/удалять потоки при закрытии окна** (`closeEvent`).
+      `MainWindow._stop_all_threads` вызывает `_stop_generation(allow_terminate=False)`,
+      `ChatPanel.shutdown` дополнительно ждёт `AgentChatThread` до 5 с. Если поток не
+      завершился — только предупреждение, без `terminate()` (состояние asyncio не рушится).
 - [ ] **`[новое]` Долгие задачи — в отдельные процессы** (`multiprocessing`/`QProcess`):
   - **`ui/indexing_controller.py`**: `IndexingThread` → `IndexingProcess` (можно
     убить без «залипания» GUI); при `kill()` — потеря только прогресса одного

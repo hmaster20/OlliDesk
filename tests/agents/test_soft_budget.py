@@ -14,6 +14,7 @@ from agents.base import LLMBackend
 from agents.ollama_client import ChatChunk, TextPart, ToolCall, ToolCallPart
 from agents.tool_registry import ToolRegistry, ToolResult
 from core.config import AgentMode, ToolPolicy
+from core.policy import EffectivePolicy
 
 
 class _ScriptedClient:
@@ -38,7 +39,7 @@ class _ScriptedClient:
     def reset_cancel(self) -> None:
         self._cancel = False
 
-    async def chat(self, model, messages, tools=None, stream=True):
+    async def chat(self, model, messages, tools=None, stream=True, **kwargs):
         if not self.script:
             yield ChatChunk(event_type="end", done=True, finish_reason="stop")
             return
@@ -66,6 +67,9 @@ class _FakeRegistry:
 
     def get_policy(self, name):
         return self._policies.get(name, ToolPolicy.AUTO)
+
+    def get_effective_policy(self, name, **kwargs):
+        return EffectivePolicy(policy=self.get_policy(name), allowed=True, reason="test")
 
     def get_description(self, name):
         return "desc"
