@@ -124,14 +124,16 @@ gpt-oss: harmony-каналы (`<|channel|>…to=functions…<|message|>`).
       `ModelCheckThread` — в `ui/ollama_controller.py` (НЕ в `main_window.py`);
       `PullThread` — в `model_manager_dialog.py`. Единый пул с ограничением параллелизма
       (≤ 4 одновременно, чтобы не запускать десяток `Llama()` при быстрых кликах).
-- [ ] `[блокер 12.1]` Безопасная отмена индексации при смене проекта. Сейчас
+- [x] `[блокер 12.1]` Безопасная отмена индексации при смене проекта. Сейчас
       `IndexingController.stop()` делает `quit()` + `wait(2000)`, но `IndexingThread.run()`
       выполняет `asyncio.run(...)` без Qt event loop — `quit()` ничего не останавливает.
       Старый поток доживает до конца, его `state_ready` перезаписывает `_state_to_save`,
       а `_on_thread_finished` сохраняет состояние СТАРОГО проекта в `project_state.json`
       НОВОГО (`_project_path` уже переключён) → порча инкрементального индекса.
       Минимум до 12.1: generation-счётчик (отбрасывать сигналы устаревшего потока) +
-      отписка сигналов при `configure()`. Полный вариант — `IndexingProcess` (ниже).
+      отписка сигналов при `configure()`. Реализовано в `IndexingController`:
+      `generation` + проверка `sender()`, отсоединение/удержание старых потоков.
+      Полный вариант — `IndexingProcess` (ниже), остаётся в 2.3.
 - [ ] **Гарантированная отмена `asyncio`-задач** (`asyncio.Task.cancel()`) вместо флага
       `cancel_request()`. Сейчас отмена кооперативная (флаг), при утечке фоновой задачи
       она доработает до конца и «съест» такт модели. Задача: в `AgentChatThread` держать

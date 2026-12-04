@@ -26,6 +26,7 @@ UI на сотнях файлов × sha256). `IndexingThread` сам собир
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import json
 import time
 from pathlib import Path
@@ -57,12 +58,18 @@ class IndexingThread(QThread):
         vector_store: VectorStore,
         project_path: Path,
         previous_state: dict,
+        generation: int = 0,
     ):
         super().__init__()
         self.indexer = indexer
         self.vector_store = vector_store
         self.project_path = project_path
         self.previous_state = previous_state
+        # [2.3/блокер 12.1] Поколение, к которому относится поток. Слоты
+        # контроллера читают его через `sender()`, чтобы отбросить сигналы
+        # потока прошлого проекта (прямые слоты нужны для queued-доставки
+        # в GUI-поток — lambda исполнилась бы в worker'е).
+        self.generation = generation
 
     def run(self):
         """Запускает индексацию."""
@@ -271,6 +278,13 @@ class IndexingController(QObject):
         # Заполняется в `_on_state_ready` (worker-поток → GUI-поток),
         # сохраняется в `_on_thread_finished` и сразу очищается.
         self._state_to_save: dict | None = None
+        # [2.3/блокер 12.1] Поколение индексации. Растёт на каждом
+        # `configure()`; сигналы потока прошлого проекта не должны
+        # сохранять своё состояние в `project_state.json` нового.
+        self._generation: int = 0
+        # Отсоединённые, но ещё завершающиеся потоки. Держим ссылки, иначе
+        # QThread будет уничтожен из-под работающего native-потока.
+        self._detached_threads: list[IndexingThread] = []
 
     # ------------------------------------------------------------------
     # Публичный API
@@ -302,6 +316,14 @@ class IndexingController(QObject):
             indexer: `FileIndexer` для текущего проекта.
             vector_store: `VectorStore` для текущего проекта.
         """
+        # [2.3/блокер 12.1] Инвалидируем сигналы старого потока: после
+        # переключения проекта его `state_ready`/`finished` не должны
+        # попасть в слоты этого контроллера.
+        self._generation += 1
+        if self._indexing_thread is not None:
+            self._detach_thread(self._indexing_thread)
+            self._indexing_thread = None
+
         self._project_path = project_path
         self._indexer = indexer
         self._vector_store = vector_store
@@ -322,20 +344,25 @@ class IndexingController(QObject):
             return
 
         self._state_to_save = None
-        self._indexing_thread = IndexingThread(
+        generation = self._generation
+        thread = IndexingThread(
             indexer=self._indexer,
             vector_store=self._vector_store,
             project_path=self._project_path,
             previous_state=self._previous_state,
+            generation=generation,
         )
+        self._indexing_thread = thread
         # NEW: state_ready подключается ДО finished, чтобы _state_to_save
         # успел заполниться к моменту _on_thread_finished.
-        self._indexing_thread.progress_updated.connect(self.progress)
-        self._indexing_thread.state_ready.connect(self._on_state_ready)
-        self._indexing_thread.indexing_summary.connect(self.summary)
-        self._indexing_thread.indexing_finished.connect(self._on_thread_finished)
-        self._indexing_thread.indexing_error.connect(self.error)
-        self._indexing_thread.start()
+        # [2.3/блокер 12.1] Прямые слоты + `sender()`-проверка поколения:
+        # запоздавший поток прошлого проекта не сохранит состояние в новый.
+        thread.progress_updated.connect(self._on_progress)
+        thread.state_ready.connect(self._on_state_ready)
+        thread.indexing_summary.connect(self._on_summary)
+        thread.indexing_finished.connect(self._on_thread_finished)
+        thread.indexing_error.connect(self._on_error)
+        thread.start()
 
     def reindex(self) -> None:
         """Полная переиндексация: сбрасывает state и запускает заново."""
@@ -347,13 +374,67 @@ class IndexingController(QObject):
 
     def stop(self) -> None:
         """Graceful stop потока (для `MainWindow.closeEvent`)."""
-        if self._indexing_thread is not None and self._indexing_thread.isRunning():
-            self._indexing_thread.quit()
-            self._indexing_thread.wait(2000)
+        current = self._indexing_thread
+        if current is not None and current.isRunning():
+            current.quit()
+            current.wait(2000)
+        for thread in list(self._detached_threads):
+            if thread.isRunning():
+                thread.quit()
+                thread.wait(2000)
 
     # ------------------------------------------------------------------
     # Внутренние слоты
     # ------------------------------------------------------------------
+
+    def _detach_thread(self, thread: IndexingThread) -> None:
+        """Отключает сигналы потока и просит его завершиться.
+
+        Поток нельзя убить мгновенно: текущий файл доиндексируется, после
+        чего `quit()` завершит цикл событий. Отключение сигналов важно —
+        иначе `finished`/`state_ready` старого проекта придут в слоты
+        нового (см. `_generation`). `IndexingThread.run()` крутит
+        `asyncio.run(...)` без Qt event loop, поэтому `quit()` его не
+        прерывает: ссылку держим до фактического `finished`.
+        """
+        with contextlib.suppress(RuntimeError):
+            thread.progress_updated.disconnect()
+            thread.state_ready.disconnect()
+            thread.indexing_summary.disconnect()
+            thread.indexing_finished.disconnect()
+            thread.indexing_error.disconnect()
+        if not thread.isRunning():
+            return
+        self._detached_threads.append(thread)
+        thread.finished.connect(self._on_detached_finished)
+        # `run()` крутит `asyncio.run(...)` без Qt event loop — `quit()`
+        # не прерывает текущую индексацию, поэтому не блокируем GUI
+        # `wait()`. Ссылку держим до фактического `finished`.
+        thread.quit()
+        if thread.isFinished():
+            self._on_detached_finished_for(thread)
+
+    @Slot()
+    def _on_detached_finished(self) -> None:
+        """Убирает завершившийся отсоединённый поток из удерживаемых."""
+        thread = self.sender()
+        if isinstance(thread, IndexingThread):
+            self._on_detached_finished_for(thread)
+
+    def _on_detached_finished_for(self, thread: IndexingThread) -> None:
+        if thread in self._detached_threads:
+            self._detached_threads.remove(thread)
+
+    def _is_current_sender(self) -> bool:
+        """Отправитель сигнала относится к актуальному поколению?"""
+        sender = self.sender()
+        return isinstance(sender, IndexingThread) and sender.generation == self._generation
+
+    @Slot(int, int)
+    def _on_progress(self, current: int, total: int) -> None:
+        """Пробрасывает прогресс только актуального потока."""
+        if self._is_current_sender():
+            self.progress.emit(current, total)
 
     @Slot(object)
     def _on_state_ready(self, state: dict) -> None:
@@ -364,8 +445,22 @@ class IndexingController(QObject):
         чтобы гарантированно записать JSON один раз (не дважды при
         случайном двойном сигнале).
         """
-        self._state_to_save = state
+        if self._is_current_sender():
+            self._state_to_save = state
 
+    @Slot(list, list)
+    def _on_summary(self, added: list, deleted: list) -> None:
+        """Пробрасывает сводку только актуального потока."""
+        if self._is_current_sender():
+            self.summary.emit(added, deleted)
+
+    @Slot(str)
+    def _on_error(self, message: str) -> None:
+        """Пробрасывает ошибку только актуального потока."""
+        if self._is_current_sender():
+            self.error.emit(message)
+
+    @Slot()
     def _on_thread_finished(self) -> None:
         """Сохраняет новое состояние после успешной индексации.
 
@@ -377,6 +472,10 @@ class IndexingController(QObject):
         `MainWindow._on_index_finished` остаётся UI-слотом (скрыть прогресс,
         показать сообщение).
         """
+        if not self._is_current_sender():
+            # Поток прошлого проекта: не трогаем state и не сигналим UI.
+            return
+
         if self._project_path is None:
             self.finished.emit()
             return
