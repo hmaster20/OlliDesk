@@ -139,9 +139,11 @@ gpt-oss: harmony-каналы (`<|channel|>…to=functions…<|message|>`).
       `cancel_request()`. `AgentChatThread` держит `_asyncio_task`, `request_cancel()`
       кооперативно будит ожидание tool-подтверждения и вызывает `Task.cancel()` в loop
       потока. Регрессия: `tests/ui/test_agent_thread_cancel.py`.
-- [~] **`PullThread` → `_DownloadThread`.** `model_manager_dialog.py::PullThread` дублирует
-      `slm_models_dialog.py::_DownloadThread` (оба делают `ollama pull` / HF-скачивание).
-      Объединить в один поток + запись в `slm_models.yaml`.
+- [x] **`PullThread` → `_DownloadThread`.** Объединены в
+      `ui/dialogs/download_threads.py::ModelDownloadThread` (`for_ollama` / `for_slm`):
+      общий прогресс (`progress_percent`/`progress_message`), единый `sig_finished`.
+      Запись в `slm_models.yaml` выполняет диалог до старта скачивания — поток про
+      каталог не знает. Регрессия: `tests/ui/test_download_threads.py`.
 - [x] **Корректно отменять/удалять потоки при закрытии окна** (`closeEvent`).
       `MainWindow._stop_all_threads` вызывает `_stop_generation(allow_terminate=False)`,
       `ChatPanel.shutdown` дополнительно ждёт `AgentChatThread` до 5 с. Если поток не
@@ -261,8 +263,8 @@ gpt-oss: harmony-каналы (`<|channel|>…to=functions…<|message|>`).
 
 ### 4.6.D Удалить мёртвый код — `[~]`
 
-- [ ] **`ui/dialogs/model_manager_dialog.py::PullThread`** — объединить с `_DownloadThread`
-      (см. 2.3).
+- [x] **`ui/dialogs/model_manager_dialog.py::PullThread`** — объединён с `_DownloadThread`
+      в `ModelDownloadThread` (см. 2.3).
 - [~] **Закомментированные блоки** в `core/search_cache.py`, `fs/vector_store.py`, `main.py`
       (в т.ч. закомментированный `_build_git_context` в `panel.py`) — почистить косметически.
       ВНИМАНИЕ: `_OllamaCheckThread`, `_SLMLoadThread`, `_SLMDownloadThread` в `threads.py` —

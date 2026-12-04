@@ -547,8 +547,9 @@ MainWindow (QMainWindow, ui/main_window.py) — корень композици�
 | `ui/state/async_resource.py` | **2.9**: `AsyncResource[T]`, `ResourceState`; `begin_load`, `set_value`, `set_error`, `loaded()`, `value_or()` |
 | `ui/dialogs/wizard.py` | Мастер первой настройки (4 страницы): тема → каталоги данных/моделей → бэкенд → подтверждение. Полностью в теме приложения: `ClassicStyle` + QSS из токенов `ui.theme` + `QPalette` (без нативных светлых полос Windows), тёмный заголовок окна через DWM. `DiskFreePill` — «облачко» свободного места **отдельно** для диска каталога данных и диска каталога моделей; `MODELS_MIN_FREE_GB = 20` ГБ → жёлтое предупреждение и предложение выбрать другой диск при «Далее». Диалоги выбора папки — Qt (`DontUseNativeDialog`), русские через `qtbase_ru`. Каталог моделей следует за каталогом данных, пока не изменён вручную; кастомный путь пишется в `models_dir.txt`. С 4.9 при наличии `~/.lmstudio/models` или `~/.cache/lm-studio/models`.cat используется этот каталог |
 | `ui/dialogs/settings_dialog.py` | Глобальные и проектные настройки индексации; вкладка «Бэкенды LLM» |
-| `ui/dialogs/model_manager_dialog.py` | Модели Ollama: таблица, sync, `ollama pull` |
-| `ui/dialogs/slm_models_dialog.py` | Менеджер GGUF-моделей. **9.3.1**: кнопка «🔍 Поиск HF» (`_open_hf_dialog`, `_on_hf_download`, `_on_hf_add_to_catalog`); **9.3.3**: запись в `slm_models.yaml` через `save_slm_models` |
+| `ui/dialogs/download_threads.py` | **2.3**: единый `ModelDownloadThread` для `ollama pull` (`for_ollama`) и HF/GGUF (`for_slm`); общие сигналы прогресса |
+| `ui/dialogs/model_manager_dialog.py` | Модели Ollama: таблица, sync, `ollama pull` через `ModelDownloadThread` |
+| `ui/dialogs/slm_models_dialog.py` | Менеджер GGUF-моделей. **9.3.1**: кнопка «🔍 Поиск HF» (`_open_hf_dialog`, `_on_hf_download`, `_on_hf_add_to_catalog`); **9.3.3**: запись в `slm_models.yaml` через `save_slm_models`; скачивание — `ModelDownloadThread.for_slm` |
 | `ui/dialogs/verification_report_dialog.py` | `VerificationRow`, `VerificationReportDialog` — отчёт целостности GGUF («🔍 Проверить все модели» в `SLMModelsDialog`); сигналы `redownload_requested` / `delete_broken_requested` |
 | `ui/dialogs/hf_dialog.py` | **9.3.1**: `HFDialog` — вкладка «Поиск HF» с фоновыми `_SearchThread`/`_InfoThread`; сигналы `download_requested`, `add_to_catalog_requested` |
 | `ui/dialogs/tool_confirmation_dialog.py` | Одобрить / отклонить / отредактировать аргументы; `session_allow_requested` (📌 «Разрешить на сессию», 2.7/9.10). `_coerce_value(raw, orig_type)` |
@@ -890,7 +891,9 @@ uv run pytest --cov=agents --cov=core --cov=fs --cov=state --cov=tools --cov=ui 
   `test_model_selection.py` (0.1.4), `test_live_events.py` (2.5),
   `test_async_resource.py` (2.9), `test_async_resource_integration.py` (9.11),
   `test_permissions_dashboard.py` (9.10), `test_pipeline_selectors.py` (9.3.2),
-  `test_hf_dialog.py` (9.3.1), `test_no_autoload.py` (12.2).
+  `test_hf_dialog.py` (9.3.1), `test_no_autoload.py` (12.2),
+  `test_agent_thread_cancel.py` (2.3), `test_download_threads.py` (2.3),
+  `test_indexing_generation.py` (2.3).
 - **tests/bench:** `test_coding_bench.py` (10.5).
 
 Новый код без теста — неоконченная работа; особенно для `Orchestrator`, `ModelPool`,

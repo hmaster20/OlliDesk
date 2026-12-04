@@ -1,10 +1,7 @@
 """Диалог управления реестром моделей."""
 
-import subprocess
-import sys
-
 from loguru import logger
-from PySide6.QtCore import Qt, QThread, Signal
+from PySide6.QtCore import Qt
 from PySide6.QtWidgets import (
     QDialog,
     QHBoxLayout,
@@ -19,39 +16,7 @@ from PySide6.QtWidgets import (
 )
 
 from core.model_registry import ModelInfo, ModelRegistry
-
-
-class PullThread(QThread):
-    """Поток для выполнения ollama pull."""
-
-    finished = Signal(str, bool)  # model_name, success
-    progress = Signal(str)  # строка вывода
-
-    def __init__(self, model_name: str):
-        super().__init__()
-        self.model_name = model_name
-
-    def run(self):
-        try:
-            # Запускаем ollama pull
-            process = subprocess.Popen(
-                ["ollama", "pull", self.model_name],
-                stdout=subprocess.PIPE,
-                stderr=subprocess.STDOUT,
-                text=True,
-                errors="replace",
-                bufsize=1,
-                creationflags=subprocess.CREATE_NO_WINDOW if sys.platform == "win32" else 0,
-            )
-            if process.stdout is not None:
-                for line in iter(process.stdout.readline, ''):
-                    self.progress.emit(line.strip())
-            process.wait()
-            success = process.returncode == 0
-            self.finished.emit(self.model_name, success)
-        except Exception as e:
-            logger.error(f"Ошибка pull {self.model_name}: {e}")
-            self.finished.emit(self.model_name, False)
+from ui.dialogs.download_threads import ModelDownloadThread
 
 
 class ModelManagerDialog(QDialog):
@@ -176,10 +141,19 @@ class ModelManagerDialog(QDialog):
             return
         self.progress_bar.setVisible(True)
         self.progress_bar.setRange(0, 0)  # неопределённый прогресс
-        self.pull_thread = PullThread(model_name)
-        self.pull_thread.finished.connect(self.on_pull_finished)
-        self.pull_thread.progress.connect(lambda txt: logger.debug(f"Pull: {txt}"))  # можно отображать в логе
+        self.pull_thread = ModelDownloadThread.for_ollama(model_name)
+        self.pull_thread.sig_finished.connect(self.on_pull_finished)
+        self.pull_thread.progress_percent.connect(self._on_pull_percent)
+        self.pull_thread.progress_message.connect(self._on_pull_progress)
         self.pull_thread.start()
+
+    def _on_pull_progress(self, _model_name: str, text: str) -> None:
+        logger.debug(f"Pull: {text}")
+
+    def _on_pull_percent(self, _model_name: str, pct: int) -> None:
+        if self.progress_bar.maximum() != 100:
+            self.progress_bar.setRange(0, 100)
+        self.progress_bar.setValue(max(0, min(100, pct)))
 
     def on_pull_finished(self, model_name: str, success: bool):
         self.progress_bar.setVisible(False)
@@ -272,8 +246,8 @@ class ModelManagerDialog(QDialog):
             self.populate_table()
             return
         model = self.pull_queue.pop(0)
-        self.pull_thread = PullThread(model)
-        self.pull_thread.finished.connect(lambda name, success: self.on_pull_all_item(name, success))
+        self.pull_thread = ModelDownloadThread.for_ollama(model)
+        self.pull_thread.sig_finished.connect(self.on_pull_all_item)
         self.pull_thread.start()
 
     def on_pull_all_item(self, model_name: str, success: bool):

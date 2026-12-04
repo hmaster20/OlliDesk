@@ -44,6 +44,7 @@ from agents.download_slm import (
 )
 from core.config import AppConfig, SLMModelInfo, save_config
 from core.slm_models_io import save_slm_models
+from ui.dialogs.download_threads import ModelDownloadThread
 from ui.dialogs.verification_report_dialog import (
     VerificationReportDialog,
     VerificationRow,
@@ -87,52 +88,6 @@ class NumericTableWidgetItem(QTableWidgetItem):
             return bool(self.sort_value < other.sort_value)
         # QTableWidgetItem.__lt__ есть в рантайме, но не в стабах mypy.
         return bool(super().__lt__(other))  # type: ignore[misc]
-
-
-class _DownloadThread(QThread):
-    """Скачивание модели с прогрессом и resume (Этап 3.4).
-
-    Signals:
-        progress_percent(model_id, pct) — 0..100 после каждого чанка.
-        progress_message(model_id, msg) — текст для статус-строки.
-        sig_finished(model_id, ok).
-        error(model_id, error).
-    """
-
-    progress_percent = Signal(str, int)
-    progress_message = Signal(str, str)
-    sig_finished = Signal(str, bool)
-    error = Signal(str, str)
-
-    def __init__(self, info: SLMModelInfo):
-        super().__init__()
-        self.info = info
-        self._last_pct: int = -1
-
-    def run(self):
-        try:
-
-            def cb(pct: int, msg: str) -> None:
-                # Логируем в консоль (виден в терминале).
-                logger.info(f"Download {self.info.id}: {pct}% — {msg}")
-                self.progress_percent.emit(self.info.id, pct)
-                self.progress_message.emit(self.info.id, msg)
-
-            self.progress_message.emit(self.info.id, f"Скачивание {self.info.file}…")
-            from agents.download_slm import download_model_with_progress
-
-            download_model_with_progress(
-                self.info.repo,
-                self.info.file,
-                progress_cb=cb,
-                verify_sha256=None,
-                repo_subdir=self.info.repo_subdir,
-            )
-            self.sig_finished.emit(self.info.id, True)
-        except Exception as e:
-            logger.exception(f"Ошибка скачивания {self.info.id}")
-            self.error.emit(self.info.id, str(e))
-            self.sig_finished.emit(self.info.id, False)
 
 
 class _VerifyAllThread(QThread):
@@ -183,8 +138,10 @@ class _VerifyAllThread(QThread):
                             status = "ok" if m.verification_status == "ok" else "size_ok"
                         else:
                             # 4.9: HF-сверка — только для скачек OlliDesk.
-                            exp = "" if m.origin == "local" else fetch_expected_sha256(
-                                m.repo, m.file, m.repo_subdir
+                            exp = (
+                                ""
+                                if m.origin == "local"
+                                else fetch_expected_sha256(m.repo, m.file, m.repo_subdir)
                             )
                             if exp:
                                 expected_sha = exp
@@ -241,7 +198,7 @@ class SLMModelsDialog(QDialog):
         super().__init__(parent)
         self.config = config
         self._changed = False
-        self._download_thread: _DownloadThread | None = None
+        self._download_thread: ModelDownloadThread | None = None
         self._download_percent: dict[str, int] = {}  # model_id → последний %
         self._verify_thread: _VerifyAllThread | None = None
 
@@ -688,9 +645,7 @@ class SLMModelsDialog(QDialog):
         # --- Проверяем, что в новой папке нет .gguf ---
         try:
             new_dir.mkdir(parents=True, exist_ok=True)
-            existing_models = [
-                f for f in new_dir.rglob("*.gguf") if f.is_file()
-            ]
+            existing_models = [f for f in new_dir.rglob("*.gguf") if f.is_file()]
         except OSError as e:
             QMessageBox.warning(self, "Ошибка", f"Не удалось создать/проверить новую папку:\n{e}")
             return
@@ -1329,7 +1284,7 @@ class SLMModelsDialog(QDialog):
         self.progress_bar.setFormat("%p%")
         # ↑↑↑
 
-        thread = _DownloadThread(info)
+        thread = ModelDownloadThread.for_slm(info)
         thread.progress_percent.connect(self._on_download_percent)
         thread.progress_message.connect(self._on_download_progress)
         thread.sig_finished.connect(self._on_download_finished)
@@ -1501,9 +1456,7 @@ class SLMModelsDialog(QDialog):
         if not folder:
             return
 
-        result = import_lmstudio_models(
-            Path(folder), known_models=self.config.slm.available_models
-        )
+        result = import_lmstudio_models(Path(folder), known_models=self.config.slm.available_models)
         if not result.models:
             detail = "\n".join(result.skipped[:3])
             QMessageBox.information(
