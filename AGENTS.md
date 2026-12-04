@@ -545,6 +545,7 @@ MainWindow (QMainWindow, ui/main_window.py) — корень композици�
 | `ui/widgets/collapsed_placeholder.py` | `CollapsedPlaceholder`: виртуализация длинных чатов, порог 80 |
 | `ui/widgets/live_events.py` | **2.5**: `QtEventBus` (QObject-мост), `LiveEventsPanel` (фильтр по kind, «только важное», авто-скролл) |
 | `ui/state/async_resource.py` | **2.9**: `AsyncResource[T]`, `ResourceState`; `begin_load`, `set_value`, `set_error`, `loaded()`, `value_or()` |
+| `ui/task_manager.py` | **2.3**: `TaskManager` — единый пул фоновых `QThread`: лимит `MAX_CONCURRENT=4`, FIFO, `exclusive` (модели/benchmark по одной), `submit(key=...)` заменяет ожидающую задачу, watchdog по `isFinished()` |
 | `ui/dialogs/wizard.py` | Мастер первой настройки (4 страницы): тема → каталоги данных/моделей → бэкенд → подтверждение. Полностью в теме приложения: `ClassicStyle` + QSS из токенов `ui.theme` + `QPalette` (без нативных светлых полос Windows), тёмный заголовок окна через DWM. `DiskFreePill` — «облачко» свободного места **отдельно** для диска каталога данных и диска каталога моделей; `MODELS_MIN_FREE_GB = 20` ГБ → жёлтое предупреждение и предложение выбрать другой диск при «Далее». Диалоги выбора папки — Qt (`DontUseNativeDialog`), русские через `qtbase_ru`. Каталог моделей следует за каталогом данных, пока не изменён вручную; кастомный путь пишется в `models_dir.txt`. С 4.9 при наличии `~/.lmstudio/models` или `~/.cache/lm-studio/models`.cat используется этот каталог |
 | `ui/dialogs/settings_dialog.py` | Глобальные и проектные настройки индексации; вкладка «Бэкенды LLM» |
 | `ui/dialogs/download_threads.py` | **2.3**: единый `ModelDownloadThread` для `ollama pull` (`for_ollama`) и HF/GGUF (`for_slm`); общие сигналы прогресса |
@@ -893,7 +894,7 @@ uv run pytest --cov=agents --cov=core --cov=fs --cov=state --cov=tools --cov=ui 
   `test_permissions_dashboard.py` (9.10), `test_pipeline_selectors.py` (9.3.2),
   `test_hf_dialog.py` (9.3.1), `test_no_autoload.py` (12.2),
   `test_agent_thread_cancel.py` (2.3), `test_download_threads.py` (2.3),
-  `test_indexing_generation.py` (2.3).
+  `test_indexing_generation.py` (2.3), `test_task_manager.py` (2.3).
 - **tests/bench:** `test_coding_bench.py` (10.5).
 
 Новый код без теста — неоконченная работа; особенно для `Orchestrator`, `ModelPool`,

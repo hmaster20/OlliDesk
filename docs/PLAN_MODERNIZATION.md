@@ -118,13 +118,14 @@ gpt-oss: harmony-каналы (`<|channel|>…to=functions…<|message|>`).
 состояние из worker'а; `AgentChatThread` хранит `_asyncio_task` и отменяет её по «Стоп»,
 закрытие окна — `request_cancel()` + `wait()` без `terminate()`.
 
-- [ ] **Единый `ThreadPool`/`TaskManager` вместо независимых `QThread`-классов.**
-      Сейчас в `ui/chat/threads.py`: `AgentChatThread`, `RagSearchThread`, `WebSearchThread`,
-      `_OllamaCheckThread`, `_SLMLoadThread`, `_SLMDownloadThread`, `_ModelPoolLoadThread`,
-      `_BenchmarkThread`; `IndexingThread` — в `ui/indexing_controller.py`;
-      `ModelCheckThread` — в `ui/ollama_controller.py` (НЕ в `main_window.py`);
-      `PullThread` — в `model_manager_dialog.py`. Единый пул с ограничением параллелизма
-      (≤ 4 одновременно, чтобы не запускать десяток `Llama()` при быстрых кликах).
+- [x] **Единый `ThreadPool`/`TaskManager`.** `ui/task_manager.py::TaskManager` —
+      глобальный лимит `MAX_CONCURRENT = 4`, FIFO-очередь, монопольные (`exclusive`)
+      задачи выполняются по одной, `submit(key=...)` заменяет ещё не запущенную задачу
+      (быстрые повторные клики не плодят `Llama()`). Watchdog по `isFinished()`
+      страхует потоки, перекрывшие `finished` своим сигналом. Через пул идут загрузка
+      SLM и парка моделей, benchmark; критический путь (`AgentChatThread`, RAG, `web_search`,
+      индексация) запускается напрямую, чтобы поиск не ждал очереди. Регрессия:
+      `tests/ui/test_task_manager.py`.
 - [x] `[блокер 12.1]` Безопасная отмена индексации при смене проекта. Сейчас
       `IndexingController.stop()` делает `quit()` + `wait(2000)`, но `IndexingThread.run()`
       выполняет `asyncio.run(...)` без Qt event loop — `quit()` ничего не останавливает.

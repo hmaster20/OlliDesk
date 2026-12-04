@@ -46,6 +46,7 @@ from agents.benchmark import (
     to_markdown,
 )
 from core.config import AppConfig
+from ui.task_manager import TaskManager
 
 
 class BenchmarkDialog(QDialog):
@@ -346,7 +347,8 @@ class BenchmarkDialog(QDialog):
         self._thread.progress.connect(self._on_progress)
         self._thread.finished.connect(self._on_finished)
         self._thread.error.connect(self._on_error)
-        self._thread.start()
+        # 2.3: benchmark грузит Llama() — монопольно, по одному.
+        TaskManager.instance().submit(self._thread, key="benchmark", exclusive=True)
 
     @Slot(str)
     def _on_progress(self, message: str) -> None:

@@ -226,7 +226,6 @@ class ResearchMixin:
         except Exception:
             return ""
 
-
     def _ensure_orchestrator(self) -> None:
         """Ленивая загрузка двух моделей + Orchestrator (в фоне).
 
@@ -250,12 +249,18 @@ class ResearchMixin:
             return
 
         from ui.chat.threads import _ModelPoolLoadThread
+        from ui.task_manager import TaskManager
 
         self._pool_load_thread = _ModelPoolLoadThread()
         self._pool_load_thread.progress.connect(self._on_pool_progress)
         self._pool_load_thread.finished.connect(self._on_pool_loaded)
         self._pool_load_thread.error.connect(self._on_pool_error)
-        self._pool_load_thread.start()
+        # 2.3: парк моделей тоже грузит Llama() — только по одному.
+        TaskManager.instance().submit(
+            self._pool_load_thread,
+            key="pool_load",
+            exclusive=True,
+        )
         self.status_label.setText("⏳ Загрузка двух моделей (3B GPU + 7B CPU)…")
         self._update_pipeline_status()
 

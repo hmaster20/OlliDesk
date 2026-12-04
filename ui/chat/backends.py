@@ -33,6 +33,7 @@ from ui.chat.threads import (
     _OllamaCheckThread,
     _SLMLoadThread,
 )
+from ui.task_manager import TaskManager
 
 if TYPE_CHECKING:
     from agents.model_pool import ModelPool
@@ -389,7 +390,13 @@ class BackendsMixin:
             lambda client, gen=generation: self._on_slm_loaded(client, gen)
         )
         self._slm_load_thread.error.connect(lambda err, gen=generation: self._on_slm_error(err, gen))
-        self._slm_load_thread.start()
+        # 2.3: загрузка Llama() — монопольная задача, чтобы быстрые повторные
+        # клики не поднимали несколько моделей одновременно.
+        TaskManager.instance().submit(
+            self._slm_load_thread,
+            key="slm_load",
+            exclusive=True,
+        )
 
     def _on_slm_error(self, error_msg: str, generation: int | None = None) -> None:
         """Ошибка загрузки/скачивания SLM (в GUI-потоке)."""
