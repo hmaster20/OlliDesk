@@ -1,1329 +1,1395 @@
-# План модернизации OlliDesk 2.0
+# План модернизации OlliDesk 2.0 — оставшиеся задачи
 
-Рабочий документ: сюда попадают задачи по доработке проекта, сгруппированные по фазам.
-Обновлять при каждом изменении архитектуры. Актуальная ветка — `slm`.
+Рабочий документ: **только то, что не сделано**. Полностью завершённые фазы удалены,
+чтобы файл оставался читаемым. Полная историческая картина — в git (тэг `v2.0` фиксирует
+закрытие Фазы 0.1–10, кроме перечисленного ниже).
 
-**OlliDesk 2.0** — целевое состояние: безопасный локальный coding-ассистент с «живым» UI,
-проверяемыми инструментами, event-driven ядром и отдельным coding-циклом. Взгляд
-«эталона» (OpenCode) взят только как источник архитектурных идей — **UI на SolidJS/TS
-не переписываем**, PWA/multi-server/Solid не переносим. Всё, что ниже, — локальное
-Windows-приложение на PySide6.
+**Актуальная ветка:** `next_generation_2`. **Целевая платформа:** Windows 10/11, Python 3.12.
 
-Легенда статусов: `[ ]` не начато · `[~]` в работе · `[x]` сделано · `[-]` отменено
+**Правило владения**: у сквозной темы (output-бюджет, GBNF, prefix caching) ровно ОДИН
+раздел-владелец; остальные разделы ссылаются на него, а не дублируют задачу.
 
----
+**Стек не меняем.** Python + PySide6 + llama.cpp. Инвестируем в **профилирование**
+(`py-spy`) и **изоляцию процессов** (`multiprocessing`/`QProcess`) для долгих задач
+(индексация, LSP), чтобы GUI не залипал.
 
-## 0. Диагностика: что уже есть
+**Миссия и контекст 2026 (Россия, Москва):** OlliDesk создается как автономный инструмент
+для работы, обучения и общественно полезных задач в условиях отсутствия интернета и
+санкционных ограничений. Платные API поиска (Google CSE, Brave) недоступны, поэтому
+уже реализована цепочка провайдеров с fallback и три режима браузера — расширять эти
+поверхности не нужно, только поддерживать. OlliDesk должен сам анализировать характеристики
+устройства (RAM/VRAM/CPU) и адаптироваться, предлагая пользователю правильные модели
+и настройки.
 
-| Возможность | Статус | Где реализовано |
-|---|---|---|
-| Чат с Ollama (стрим, reasoning) | ✅ | `agents/ollama_client.py`, `ui/chat/panel.py` |
-| Встроенный SLM (GGUF / llama.cpp) | ✅ | `agents/local_llm_client.py`, `agents/download_slm.py` |
-| Fallback Ollama → SLM → rule-based | ✅ | `agents/model_router.py` |
-| Tool calling (ReAct-цикл) | ✅ | `agents/agent_loop.py`, `agents/tool_registry.py` |
-| 17 инструментов (файлы, RAG, web, погода, git, валюты, гипотезы, shell) | ✅ | `tools/` |
-| Инструмент дочитывания `@file`-вложения | ✅ | `tools/attached_files.py::read_attached_file` |
-| Инструменты гипотез `record/update/list_hypotheses` | ✅ | `tools/hypothesis.py` |
-| Команды `@web` / `@dir` / `@file` / `@path` | ✅ | `ui/chat/panel.py`, `ui/main_window.py` |
-| Токен-бюджет под окно модели для вложений | ✅ | `core/context_budget.py`, `core/budget.py` |
-| Подтверждение инструментов настраивается | ✅ | `core/config.py::ConfirmSettings`, меню File, `_apply_config_policies` |
-| RAG: индексация + ChromaDB | ✅ базовый | `fs/indexer.py`, `fs/vector_store.py` |
-| Инкрементальная индексация | ✅ | `fs/indexer.py::incremental_scan` |
-| Подтверждение инструментов + правка аргументов | ✅ | `ui/dialogs/tool_confirmation_dialog.py` |
-| Monaco-редактор + diff | ✅ | `ui/web_editor/` |
-| Сессии (SQLite), настройки проекта | ✅ | `state/` |
-| Тёмная тема | ✅ | `ui/theme.py` — дизайн-система с токенами, полное QSS-покрытие (9.1) |
-| Мастер первой настройки | ✅ | `ui/dialogs/wizard.py` |
-| Диспетчер GPU-слоёв для SLM | ✅ | `agents/gpu_utils.py`, `agents/slm_optimizer.py` |
-| CI (ruff → mypy → pytest) | ✅ | `.github/workflows/ci.yml` |
-| Reranking + гибридный поиск (BM25) | ✅ | `fs/bm25.py`, `fs/reranker.py`, `fs/vector_store.py` |
-| **Двухмодельный пайплайн (planner GPU + analyst CPU)** | ✅ | `agents/model_pool.py`, `agents/slm_selector.py`, `ui/chat/threads.py::_ModelPoolLoadThread` |
-| **Orchestrator: линейный конвейер (classify → plan → collect → synthesize → verify)** | ✅ | `agents/orchestrator.py`, `agents/evidence.py`, `agents/diagram.py`, `agents/verifier.py`, `agents/critic.py` |
-| **Project Intelligence (граф зависимостей, repomap, парсеры Ansible/Terraform/Vagrant/C#/Python)** | ✅ | `fs/intel/` |
-| **Research-режим: фазы, гипотезы, нуджи, паспорт исследования** | ✅ | `agents/investigation.py`, `agents/hypotheses.py`, `ui/chat/thought_stream.py`, `ui/chat/research_passport.py` |
-| **AGENTS.md как постоянный контекст проекта** | ✅ | `agents/context_loader.py` |
-| **Стриминг SLM (токены онлайн)** | ✅ | `agents/local_llm_client.py::_generate` эмитит `TextPart` на каждый токен + start/end (9.5.2) |
-| **Живой трейс для Agent/Plan** | ✅ | `ChatThoughtStream` в Agent/Plan через `_ensure_thought_stream`; в Chat — плоский activity (9.5.2) |
-| **Единая приборная панель статусов** | ✅ | `ui/widgets/status_dashboard.py::StatusDashboard` в статус-баре: backend/pipeline/tok/s/RAG/tools (9.8) |
-| **SLM-first селекторы моделей** | ✅ | `ui/widgets/pipeline_selectors.py::PipelineSelectors` в верхней панели; глобальный переключатель SLM⇄Ollama в дашборде (9.3) |
-| **Профили использования (Разработка / Исследование / Обучение)** | ✅ | `core/profiles.py`, `ui/widgets/profiles_selector.py`, `ui/dialogs/profile_editor_dialog.py`, меню `View → Профили` (9.4) |
-| **PDF/DOCX/PPTX/XLSX/RTF + OCR + предпросмотр** | ✅ | `fs/document_extractors.py`, `ui/dialogs/document_preview_dialog.py`, `_DOC_LANGUAGES` в `VectorStore` (Фаза 5 частично + 9.7) |
-| **Дизайн-система (токены, полное покрытие QSS)** | ✅ | `ui/theme.py`: Darcula + тёплые акценты, QTableWidget/QHeaderView и т.д. (9.1) |
-| **OCR изображений (JPG/PNG)** | ⚠️ | `rapidocr-onnxruntime` есть, подключение к drag&drop картинок — Фаза 5 (backend) + 9.7 (UI) |
-| **Аудио/видео (STT)** | ❌ | `faster-whisper` + ffmpeg — Фаза 5 (backend) + 9.7 (UI) |
-| **Vision-модели через Ollama** | ❌ | `qwen2.5-vl` / `llama3.2-vision` — Фаза 5 (backend) |
-| **MCP** | ❌ | Фаза 7 |
-| **Система плагинов** | ❌ | Фаза 7 |
-| **Событийная модель сообщений (`MessagePart`)** | ✅ | `agents/ollama_client.py` (`TextPart`/`ReasoningPart`/`ToolCallPart`/`ToolResultPart`), `state/session_store.py` (колонка `parts_json`) |
-| **Композитный пузырь сообщения** | ✅ | `ui/chat/message_item.py` (`ChatMessageItem` из `ReasoningWidget` + `TextWidget` + `ToolCallCard`) |
-| **Выполнение shell-команд агентом** | ✅ | `tools/shell_ops.py::run_shell_command` (ASK_FIRST, AGENT-only, чёрный список, песочница cwd) |
-| Компактор истории диалога | ✅ | `agents/history_compactor.py` (вызывается в `AgentLoop`; приоритет: reasoning → tool-результаты → старейшие реплики) |
-| **Дифф-карточка `write_file`** | ✅ | `ToolCallCard._render_diff_mode` + `tools/file_ops.py::write_file` → dict `{diff, lines_added, lines_removed, written_content, ...}` (9.5.3) |
-| **Автодополнение `@`-тегов** | ✅ | `ui/widgets/command_completer.py::CommandCompleter`, `core/chat_commands.py` (9.5.4) |
-| **Экспорт чата в Markdown/HTML** | ✅ | `core/chat_export.py`, `ui/dialogs/export_chat_dialog.py`, `File → Экспорт чата…` (9.5.4) |
-| **Менеджер сессий: preview + «Создать проект из сессии»** | ✅ | `ui/dialogs/session_manager_dialog.py` (9.5.4) |
-| **Палитра команд `Ctrl+Shift+P`** | ✅ | `ui/command_registry.py`, `ui/widgets/command_palette.py`, `_register_palette_commands` (9.8) |
-| **Виртуализация длинных чатов** | ✅ | `ui/widgets/collapsed_placeholder.py::CollapsedPlaceholder`, порог 80 (9.8) |
-| **Авто-скролл с порогом 32 px** | ✅ | `ui/widgets/auto_scroll.py::AutoScrollArea` (9.5.1) |
-| **Замеры производительности (TTFT/tok/s/load)** | ✅ | `agents/benchmark.py`, `ui/dialogs/benchmark_dialog.py`, `View → Замер производительности…` (4.7.B) |
-| **Git-diff в редакторе (HEAD ↔ рабочая копия)** | ✅ | `tools/git_ops.py::read_file_at_head`/`get_git_status_for_file`, `EditorWidget.show_git_diff_for_file`, Ctrl+D (9.4) |
-| **Вынос `panel.py` в миксины** | ✅ | `ui/chat/backends.py::BackendsMixin` + `ui/chat/research.py::ResearchMixin` (2.4) |
-| **Стационарный чат без крестика (чат — не вкладка)** | ❌ | `MainWindow._create_center_panel` ещё кладёт чат в `QTabWidget` (9.1) |
-| **Авто-показ структуры проекта при открытии** | ⚠️ | Сейчас восстанавливается `config.show_project_tree` (по умолчанию `False`) (9.2) |
-| **Поиск моделей на HuggingFace** | ❌ | `SLMModelsDialog` работает только с локальным каталогом (9.3.1) |
-| **Отдельный `slm_models.yaml` (модели и tier вне `config.yaml`)** | ❌ | `_DEFAULT_SLM_MODELS` в `core/config.py`, `available_models` в `config.yaml` (9.3.3) |
-| **Подсветка coder-моделей в профиле «Разработка»** | ❌ | В `PipelineSelectors`/`ProfilesSelector` нет визуальной дифференциации (9.3.2) |
-| **Git-контекст в промпте (ветка, hash, diff)** | ❌ | `AgentContext` не содержит `git_context`; `ProjectSettings` не хранит branch/hash (9.4) |
-| **`git_commit` как инструмент агента** | ❌ | `tools/git_ops.py` умеет только `create_snapshot`/`undo_last_snapshot` (9.4) |
-| **«Живой» UI: события из логов в интерфейсе** | ❌ | `EventBus` отсутствует; `status_label` показывает только «🤔 Думает…» (2.5, 9.5.3) |
-| **Auto-height reasoning-виджет** | ⚠️ | `ReasoningWidget.setFixedHeight(min(max(40, line_count*16+8), 240))` — тесно (9.5.2) |
-| **Восстановление истории с reasoning/tool_calls** | ⚠️ | `_on_agent_finish` сохраняет только `TextPart`; reasoning/tool_calls теряются (9.6) |
-| **Drag&drop файлов в чат** | ❌ | Работают только `@file`/`@dir`/`@path` (9.7) |
-| **Превью изображений/аудио в пузыре** | ❌ | `ChatMessage.images` не используется в UI (9.7) |
-| **EventBus / структурированные события** | ❌ | Нет `core/event_bus.py` (2.5) |
-| **ToolSpec v2: capabilities + timeout + idempotent** | ❌ | `@tool` знает только `name`/`description`/`policy`/`modes`/`is_mutating`/`category` (2.6) |
-| **Policy Engine (единая точка авторизации)** | ❌ | Политики раскиданы по `_apply_config_policies`, `ProfileToolPolicies`, декоратору (2.7) |
-| **Audit log инструментов** | ❌ | Нет БД `audit.db` (Фаза 0.1) |
-| **Shell allowlist (а не чёрный список)** | ⚠️ | `tools/shell_ops.py::_BLACKLIST` — чёрный список; allowlist отсутствует (Фаза 0.1) |
-| **`apply_patch` (unified diff вместо полного `write_file`)** | ❌ | `write_file` перезаписывает файл целиком (Фаза 10) |
-| **`run_tests` tool** | ❌ | Нет инструмента запуска тестов (Фаза 10) |
-| **Verifier в обычном AgentLoop** | ⚠️ | `agents/verifier.py` есть только для Orchestrator (Фаза 10) |
-| **LSP для definition/references в coding-цикле** | ⚠️ | `agents/lsp_bridge.py` есть, но не используется в `ProjectIntel` (Фаза 10) |
-| **Coding Bench OlliDesk** | ❌ | Нет набора тестовых задач и метрик pass@1 (Фаза 10) |
-| **`ModelCatalog` YAML** | ❌ | `slm_models.yaml` ещё нет (9.3.3) |
-| **AsyncResource для Qt (idle/loading/ready/refreshing/error)** | ❌ | Guard Suspense-паттерна в Qt не формализован (2.9) |
-| Тесты UI / state | ✅ | `test_tool_confirmation_coerce.py`, `test_project_settings.py`, `test_session_store.py`, `test_auto_scroll.py`, `test_theme_tokens.py`, `test_tool_call_card.py`, `test_activity_state.py`, `test_command_registry.py`, `test_collapsed_placeholder.py`, `test_chat_commands.py`, `test_chat_export.py`, `test_document_extractors.py`, `test_benchmark.py`, `test_git_ops.py`, `test_file_ops_diff.py`, `test_panel_mro.py`, `test_profiles.py` |
+**Референсное железо для разработки:** Dell Precision 7760 (Intel Core i7-11800H,
+**128 ГБ RAM**, **NVIDIA T1200 Laptop GPU 4 ГБ VRAM**). Это НЕ жесткое требование, а
+полигон для проверки сценариев. Арифметика размещения (docstring `agents/model_pool.py`;
+usable VRAM ≈ 3116 МБ, COMPUTE_BUFFER = 350 МБ): 3B q4_k_m ≈ 1930 + KV q8@8k ≈ 600 + 350
+≈ 2880 → целиком в VRAM; 7B q4_k_m ≈ 4680 + любое KV + 350 ≥ 5254 → НИКОГДА не в VRAM,
+только CPU (~2–3 tok/s) или MoE Hybrid (4.8). 128 ГБ RAM позволяют держать 32B-reasoning
+на CPU и MoE-гиганты (4.10) по требованию. Быстрый VRAM-лейн — 3B/4B, не 7B.
+
+Легенда: `[ ]` не начато · `[~]` в работе · `[x]` сделано · `[-]` отменено
 
 ---
 
-## Фаза 0.1 — Стабилизация и безопасность (OlliDesk 2.0)
+## Что уже сделано (краткая выжимка)
 
-**Ближайшая цель: 1–2 недели.** Закрывает самые опасные и раздражающие дефекты.
-Это фундамент, без которого остальные фазы 2.0 не имеют смысла.
+Полный OlliDesk 2.0 реализован — EventBus, ToolSpec v2, Policy Engine, Application
+Services (4 из 5, `ChatService` готов к миграции), AsyncResource, natural exit + soft
+budgets, MCP-клиент, browser_control (3 режима), durable inbox, search chain с fallback,
+парк моделей (router/planner/coder/verifier), иерархический контекст + метрики prefix
+caching (`cache_reads`/`cache_writes`; стабильного префикса ещё нет — см. 11.7),
+эпизодическая память, HF-поиск моделей, `slm_models.yaml`, git_context + `git_commit`,
+`apply_patch` + `run_tests` + `find_references` + verifier в AgentLoop + Coding Bench,
+LSP-диагностика после записи, stale check + файловые снапшоты, Permissions Dashboard,
+freedom_level в профилях, LiveEventsPanel с QtEventBus, стационарный чат (страница
+`QStackedWidget` вместо вкладки), автопоказ структуры проекта, подсветка coder-моделей,
+режимы свободы `safe`/`research`/`development`/`open`, redaction секретов, shell
+allowlist + dangerous mode, audit log для всех инструментов.
 
-### 0.1.1 Shell hardening
-
-- [ ] **Allowlist вместо чёрного списка.** `tools/shell_ops.py`: заменить `_BLACKLIST`
-      на `_ALLOWLIST_PATTERNS` — разрешены только безопасные команды:
-      `Test-Path`, `Get-ChildItem`, `Get-Content`, `Select-String`, `Measure-Object`,
-      `Get-Location`, `Resolve-Path`, `Get-FileHash`, `python -m pytest`,
-      `python -m py_compile`, `git status`, `git diff`, `git log`, `git show`,
-      `git branch`, `git rev-parse`, `dotnet test`, `go test`, `npm test`.
-- [ ] **Dangerous mode** — отдельный флаг `SecurityPolicy.allow_arbitrary_shell = False`
-      (в `core/security.py`). Включается **только** явным чекбоксом в
-      `AgentSettingsDialog` + подтверждением в диалоге. Каждый вызов — в audit log
-      с пометкой `dangerous=True`. По умолчанию — выключено.
-- [ ] **Запрет обхода через `cmd /c`, `powershell -EncodedCommand`, `iex`, `| iex`,
-      `Invoke-Expression`, `curl | bash`, `iwr | iex`** — при попытке возвращать
-      `Ошибка: команда заблокирована allowlist-политикой` (а не выполнять).
-- [ ] **`run_shell_command` без `project_root` — отказ**, даже при `dangerous mode`
-      (уже частично реализовано, довести до явного теста).
-- [ ] **Тесты:** `tests/tools/test_shell_allowlist.py` — allowlist, dangerous mode,
-      audit entries.
-
-### 0.1.2 Секреты и redaction
-
-- [ ] **`core/redaction.py`** — единая точка вырезания секретов:
-      API-ключи (`sk-…`, `hf_…`, `ghp_…`), JWT, пароли из URL, приватные ключи
-      (`-----BEGIN … PRIVATE KEY-----`), env-переменные с секретными именами.
-- [ ] **Redaction в логах** (loguru sink), **в tool-аргументах** (перед отправкой в LLM)
-      и **в результатах** инструментов (перед отдачей в UI/сессии).
-- [ ] **Запрет `.env`, `.git/config`, `*.pem`, `*.key`, `id_rsa*`** в `read_file`/
-      `list_directory`/`search_codebase` (через `SandboxedPathResolver._DENIED_PARTS`
-      расширить + capability `fs.secrets` для явного доступа с подтверждением).
-- [ ] **`web_search` hygiene** — уже есть в `tools/web_search_hygiene.py`; расширить
-      паттерны под `.env`-переменные и JWT.
-
-### 0.1.3 История и reasoning
-
-- [ ] **История 2.0 — аккумуляция parts в ChatPanel.** `self._current_assistant_parts:
-      list[MessagePart]`. В `_on_chunk` — `TextPart`, `_on_thinking` — `ReasoningPart`,
-      `_on_tool_started`/`_on_tool_executed` — `ToolCallPart`/`ToolResultPart`.
-      В `_on_agent_finish` — `ChatMessage(role="assistant", parts=self._current_assistant_parts)`.
-- [ ] **Research-ветка:** в `_on_agent_finish` (research) сохранять
-      `summary["final_answer"]` как `TextPart` + `hypotheses` как `TextPart`-markdown.
-- [ ] **`load_history`:** убедиться, что `parts_json` рендерится в `ChatMessageItem`
-      без потерь.
-- [ ] **Тест:** `tests/ui/test_history_restore.py` — text + reasoning + tool_call →
-      finish → reload → все части на месте.
-- [ ] **Reasoning 2.0 — авто-высота.** `ReasoningWidget._refresh_browser`: убрать
-      `setFixedHeight(h)`, использовать `TextWidget._adjust_height`-паттерн
-      (auto-height с `max = 40% от высоты чата`) + внутренний авто-скролл к последнему
-      токену (`_browser.verticalScrollBar().setValue(maximum())`).
-- [ ] **Reasoning 2.0 — плавное появление** `QPropertyAnimation` на `maximumHeight`
-      (0 → auto), 150 мс, только для разворачивания/сворачивания.
-
-### 0.1.4 Модель за сессией / явный выбор
-
-- [ ] **`ModelSelection.trackSessionCommit`** — ждать **оба** ack'а (agent + model),
-      откатывать только matching draft. См. §4.6.
-- [ ] **Явный выбор пользователя** в `SLMModelsDialog`/`PipelineSelectors` выключает
-      `auto_select_model` (уже есть в `_activate_selected`, довести до общего API).
-- [ ] **`last_model` не перетирается** при смене режима в Chat-режиме (уже сделано
-      через `_emit_settings_changed`, но проверить сценарий «SLM + Ollama disabled»).
-- [ ] **`SLMConfig.auto_select_model=False`** не запускает `select_best_model()` в
-      `_detect_and_load_slm` — уже сделано, покрыть тестом.
-
-**DoD:** shell не выполняет произвольные команды без dangerous mode; секреты не
-утекают в LLM/логи; история после перезапуска содержит reasoning и tool_calls;
-reasoning не обрезается; модели не «перескакивают» при явном выборе.
+Полные детали — в `AGENTS.md` §4 «Пакеты» и в git-истории `PLAN_MODERNIZATION.md`.
 
 ---
 
-## Фаза 2 — Архитектурные улучшения
+## Фаза 0 — Критические баги (P0, блокируют остальные пункты)
 
-### 2.1 Протокол LLM-бэкенда
-- [x] Ввести `agents/base.py::LLMBackend(Protocol)` с методами `chat`, `embed`,
-      `cancel_request`, `is_cancelled`, `reset_cancel`. (`runtime_checkable` Protocol,
-      с async context manager. `check_tools_support` в Protocol **не** вынесен —
-      остался методом конкретных реализаций.)
-- [x] Типизировать `OllamaClient`, `LocalLLMClient`, `RuleBasedFallback` как `LLMBackend`:
-      `AgentLoop` объявлен с `client: LLMBackend`, `AgentChatThread` — с `client: LLMBackend`,
-      `ModelRouter._client_for()` / `ModelRouter.active_client` больше не возвращают `Any` —
-      возвращают `LLMBackend | None`. Это заставляет mypy проверять структурную
-      совместимость всех трёх реализаций с `LLMBackend` на каждом call-site
-      (`set_ollama` / `set_local_slm` / `set_rule_based` / `active_client` / `chat` / `embed`).
-      `RagSearchThread`/`VectorStore` работают через протокол `Embedder` (`ModelRouter`
-      удовлетворяет ему структурно через `async def embed(...)`). Явных `implements
-      LLMBackend` в классах нет — Python использует структурную типизацию, `isinstance`
-      проверяется в `tests/agents/test_protocol_compliance.py` (smoke), сигнатуры —
-      mypy в CI. `num_ctx` намеренно **не** добавлен в `LLMBackend`: `RuleBasedFallback`
-      его не имеет (нет модели), `AgentLoop._compact_history` использует `getattr`.
-- [x] Убрать `object` / `Any` из `AgentContext.vector_store` / `.search_cache`: введены
-      минимальные протоколы `agents/protocols.py::VectorStoreLike` /
-      `SearchCacheLike` / `AttachedFilesLike` (плюс `ChunkLike` / `SearchResultLike`).
-      Поля `AgentContext` типизированы: `vector_store: VectorStoreLike | None`,
-      `search_cache: SearchCacheLike | None`, `attached_files: AttachedFilesLike | None`.
-      `hypotheses: HypothesisStore | None` — прямая типизация без протокола (цикла
-      `agents → hypotheses` нет, `hypotheses.py` импортирует только stdlib).
-      `hasattr(...)`-проверки в `_count_open_hypotheses` / `_make_research_summary`
-      убраны; `# type: ignore[attr-defined]` в `_build_system_prompt` убран.
-      `cast(Any, raw_cache)` в `panel._do_chat` / `_do_agent` убран.
-- [x] `AgentLoop` больше не знает про `fs`/`core` по duck-типингу: `VectorStoreLike`,
-      `SearchCacheLike`, `AttachedFilesLike` — структурные контракты, конкретные
-      реализации (`fs.vector_store.VectorStore`, `core.search_cache.SearchCache`,
-      `tools.attached_files.AttachedFileStore`) им удовлетворяют (проверяется mypy).
+### 0.2 Пробелы исчезают при построчном стриминге SLM — `[x]`
 
-### 2.2 Реестр инструментов
-- [x] Перенести список инструментов из `ui/chat/panel.py::_build_registry` в
-      `tools/registry.py` (модуль с декларативным списком), чтобы UI не был единственным
-      местом регистрации. `tools/registry.py::ALL_TOOLS` теперь **используется** —
-      `_build_registry` обходит его и регистрирует всё, кроме `read_attached_file`
-      (только при наличии прикреплённых файлов).
-- [~] Политики — из `core/config.py::AppConfig.tool_policies`, а не из UI-словаря.
-      `_apply_config_policies` читает `tool_policies` и `confirm`, `chat_auto_tools`
-      вынесен в `AppConfig`; приоритет декоратора (`ASK_FIRST` у `write_file`)
-      всё ещё не переопределён конфигом — только явные `set_policy` из UI.
-      **В Фазе 9 профили (9.4) добавляют визуальный редактор `tool_policies`**, см. 9.5.4.
-      **В Фазе 2.7 вводится Policy Engine** — единая точка авторизации.
-- [x] **Исправить баг:** `search_cache` не инжектился в `web_search` — добавлен в
-      `_INJECTED_PARAMS` (`agents/tool_registry.py`) и прокинут из `ChatPanel` через
-      `AgentContext.search_cache`. Рядом добавлены `attached_files` и `hypotheses`.
-- [x] Убрать `_resolve_path`-песочницу в пользу единого `SandboxedPathResolver`.
-      `core/sandbox.py::SandboxedPathResolver` — единый резолвер путей с проверкой
-      принадлежности проекту и запретом `.git`/`.ollidesk`. `tools/file_ops.py`
-      использует его в трёх call site (`read_file`/`list_directory`/`write_file`),
-      `tools/shell_ops.py::run_shell_command` — для резолва `cwd`. Функции
-      `_resolve_path` и `_resolve_cwd` удалены. Тесты песочницы переезжают в
-      `tests/core/test_sandbox.py`; кейсы публичного контракта shell-инструмента
-      (пустой `project_root` = отказ, пустой `cwd` = корень проекта) остаются в
-      `tests/tools/test_shell_ops.py` и проверяются через `run_shell_command`.
-- [x] Метаданные `is_mutating` / `category` в `@tool` — реализовано в **4.8.D**
-      (словарь русских названий инструментов в UI пока остался: `_on_tool_started`
-      и `_on_tool_call_detected` дублируют его для показа иконок; вынос в `ToolCallCard`
-      — часть 4.8.B, там `_ICONS` в `ToolCallCard` работает как единственный источник).
+Проблема: при стриминге `LocalLLMClient._generate` текст склеивается, читать невозможно.
+`chat_format="chatml"` убран ранее именно из-за этого, но баг воспроизводится снова.
+- [x] Локализован слой ДО правок: изолированный скрипт вне Qt — `repr()` каждого
+`delta.content` из `create_chat_completion(stream=True)`. На установленном
+`llama-cpp-python 0.3.36` стрим и non-stream совпадают, ведущие пробелы токенов
+на месте — на клиенте баг **не воспроизводится**.
+- [x] Причина видимого схлопывания — UI: `render_markdown` делал `.strip()` у каждой
+строки абзаца, а HTML-движок схлопывал кратные пробелы.
+- [x] Фикс: абзацы рендерятся с `white-space: pre-wrap`, ведущие/кратные пробелы
+не strip'ятся. Клиентская нормализация `▁`/`Ġ` сохранена и покрыта тестом.
+Тесты: `tests/agents/test_stream_spaces.py` (фейковый Llama, токены
+`["Привет", " мир", "Ġfoo"]` → сборка с пробелами), `tests/ui/test_text_widget_spaces.py`.
 
-### 2.3 Управление потоками и отменой
-> **Влияет на отзывчивость UI** — см. 9.5.3 («живой» UI) и 9.8 (прогресс индексации).
+### 0.3 Qwen3-30B-A3B (MoE) не вызывает инструменты — `[x]`
 
-- [ ] Единый `ThreadPool`/`TaskManager` вместо независимых `QThread`-классов.
-      Сейчас в `ui/chat/threads.py`: `AgentChatThread`, `RagSearchThread`,
-      `WebSearchThread`, `_OllamaCheckThread`, `_SLMLoadThread`, `_SLMDownloadThread`,
-      `_ModelPoolLoadThread`, `_BenchmarkThread`; плюс `IndexingThread`, `ModelCheckThread` в `main_window.py`
-      и `PullThread` в `model_manager_dialog.py`.
-- [ ] Гарантированная отмена `asyncio`-задач (`asyncio.Task.cancel()`), а не только флага
-      `cancel_request()`.
-- [x] Убрать `new_event_loop()` + `run_until_complete` на GUI-потоке в
-      `MainWindow._do_check_ollama`, `_save_project_state`, `_stop_all_threads`.
-      `_do_check_ollama` переведён на `_OllamaCheckThread` (сигналы `result(bool)` +
-      `models_ready(bool, list)`; `MainWindow` слушает `models_ready`, `ChatPanel` —
-      `result`); `_save_project_state` переехал в
-      `IndexingController._on_thread_finished` и больше не сканирует проект повторно
-      (`IndexingThread.state_ready` отдаёт готовое состояние после инкрементального
-      скана — без `sha256`-обхода всего проекта на GUI-потоке);
-      `_stop_all_threads` ждёт `_ollama_check_thread` без `new_event_loop`
-      (`httpx.AsyncClient` убирается GC при выходе процесса — утечки нет).
-- [~] `GitStatusDelegate._do_refresh` и `PullThread` — убрать блокирующий `subprocess`
-      с GUI-потока. `GitStatusDelegate._do_refresh` переведён на `QThreadPool` +
-      `_GitStatusWorker`: `git status --porcelain` и определение ветки/тега выполняются
-      в worker-потоке, `_running`-флаг защищает от накопления однотипных проверок.
-      `PullThread` в `model_manager_dialog.py` остался — объединить с
-      `_DownloadThread` (см. 9.3.3).
-- [ ] Корректно отменять/удалять потоки при закрытии окна (`closeEvent`).
+Проблема: SLM tool-calling — только текстовый парсинг (`tools` не передаётся в
+`create_chat_completion`); инструкция требует голый JSON, а Qwen3-2507/GLM-4.5
+нативно тяготеют к своим форматам; `tool_call_parser.py` их не знает.
+- [x] `agents/tool_dialects.py`: диалекты `json` / `qwen3_xml` / `glm45` / `harmony`.
+Qwen3: `<tool_call><function=…><parameter=…>`; GLM-4.5: `<tool_call>name<arg_key>…`;
+gpt-oss: harmony-каналы (`<|channel|>…to=functions…<|message|>`).
+`detect_dialect()` выбирает формат по `tool_dialect` каталога или имени/repo/arch модели.
+- [x] Per-arch диалект инструкции в `LocalLLMClient._build_tool_instruction`
+(`_TOOL_FORMAT_BLOCKS` для каждого диалекта).
+- [x] GBNF (4.7.J) применять ТОЛЬКО к `json`-диалекту; нативные XML/harmony —
+парсер, не грамматика (см. `LocalLLMClient._resolve_grammar`).
+- [x] Исправить `is_thinking` в каталоге: Qwen3-30B-A3B-Instruct-2507 — non-thinking
+(`_DEFAULT_SLM_MODELS`: все `Qwen3-*-Instruct-2507` теперь `is_thinking=False`).
+- [ ] Опционально native `tools=` в `create_chat_completion`, если wheel поддерживает.
+Тесты: `tests/agents/test_tool_dialects.py` (glm45/harmony/qwen3_xml на мок-стримах).
+При закрытии: AGENTS.md §4 (`tool_dialects`), §12 (диалекты и `is_thinking` 2507).
 
-### 2.4 Разделение `ui/main_window.py` и `ui/chat/panel.py`
-- [x] **Меню вынесено в `ui/menus.py`** (`AppMenuBar(QMenuBar)`): построение
-      меню + обработчики checkable-пунктов (project structure, confirm
-      web_search) + подменю Recent Projects живут отдельно; `MainWindow`
-      подключает сигналы (`open_project_requested`, `settings_requested`,
-      `slm_models_requested`, `edit_prompts_requested`, …) к своим слотам.
-      `_setup_menu` из ~180 строк схлопнулся до ~20 строк связывания.
-      Удалены методы `_config_confirm_web_search`, `_on_confirm_web_search_toggled`,
-      `_update_recent_projects_menu` (логика переехала в `AppMenuBar`).
-      `AppMenuBar.set_config(...)` вызывается после `self.config = load_config(...)`
-      в `_run_wizard` / `_open_settings` / `_open_slm_manager` — иначе
-      `confirm.web_search` сохранялся бы в устаревший объект конфига.
-- [x] **Публичный API `ChatPanel` вместо приватных полей**:
-      `update_mode_tooltips()` / `update_model_list()` / `set_mode_by_name(mode)` /
-      `get_show_reasoning()` / `set_refresh_button_text(text)`.
-      `MainWindow` больше не обращается к `chat_panel._update_mode_tooltips`,
-      `chat_panel.mode_combo`, `chat_panel._show_reasoning`,
-      `chat_panel._update_model_list`, `chat_panel.refresh_model_btn`.
-      `core/app.py` переведён на `set_mode_by_name` вместо
-      `mode_combo.setCurrentIndex`.
-- [x] **`main_window.py` разбит на контроллеры**:
-  - **`ui/file_tree_controller.py::FileTreeController`** — `QTreeView` +
-    `GitStatusDelegate` + все операции над деревом (`_tree_new_file` /
-    `_tree_new_folder` / `_tree_rename` / `_tree_delete` / `_tree_copy` /
-    `_tree_cut` / `_tree_paste` / `_tree_refresh`, контекстное меню,
-    F2/Del/Ctrl+C/X/V/N/R, `_reveal_in_explorer`, `_is_inside_project`).
-    Публикует сигналы `file_open_requested(str)` / `file_renamed(str, str)` /
-    `file_deleted(str)` / `branch_changed(str)` / `file_diff_requested(str)`; `MainWindow` подключает их
-    к `open_file_in_editor` / `editor_widget.rename_open_file` /
-    `editor_widget.close_file_silently` / `_on_branch_changed` / `_show_file_diff`.
-    Поля `file_tree`, `file_system_model`, `_git_delegate`, `_fs_clipboard`,
-    `_empty_model` больше не принадлежат `MainWindow`.
-    `FileTreeController.git_delegate` — публичное свойство для
-    `MainWindow._write_file` (после Ctrl+S в редакторе обновляем подсветку).
-  - **`ui/indexing_controller.py`** — `IndexingThread` (QThread) +
-    `ProjectState` (per-project JSON) + `IndexingController(QObject)`.
-    Публикует сигналы `progress(int, int)` / `finished()` / `error(str)` /
-    `summary(list, list)`; `MainWindow` подключает `_on_index_progress` /
-    `_on_index_finished` / `_on_index_error` / `_on_indexing_summary`
-    (это чистые UI-слоты — рисуют прогресс-бар, статус, reindex-кнопку).
-    `_start_indexing` / `_reindex_project` в `MainWindow` — тонкие обёртки
-    над `indexing_controller.start()` / `.reindex()`. `_save_project_state`
-    и `_previous_state` переехали в контроллер (`_on_thread_finished` сам
-    сохраняет `ProjectState`, состояние приходит из worker'а через
-    `state_ready` — без повторного `scan_project` на GUI-потоке).
-    `MainWindow._stop_all_threads` вызывает `indexing_controller.stop()`;
-    `closeEvent` сбрасывает делегат через
-    `file_tree_controller.set_project_root(None)`.
-    Удалены ~30 методов/атрибутов из `MainWindow`.
-  - `ModelCheckThread` **оставлен в `main_window.py`**: одноразовая
-    операция, привязанная к жизненному циклу окна (`_start_model_check` /
-    `_stop_model_check`). Вынести в `ui/model_check_controller.py` — при
-    появлении третьего потребителя (сейчас — один).
-- [x] **`ui/chat/panel.py` → `ui/chat/backends.py` + `ui/chat/research.py`**
-      (миксины `BackendsMixin` + `ResearchMixin`).
-      `BackendsMixin` — 15 методов: `reload_slm`, `_detect_and_load_slm`,
-      `_config_slm_enabled`, `_apply_backend_config`, `_detect_backends`,
-      `_active_backend_label`, `_emit_backend_status`, `_check_ollama_async`,
-      `_on_ollama_check_result`, `_on_slm_loaded`, `_load_slm_async`,
-      `_download_and_load_slm`, `_on_slm_progress`, `_on_slm_error`,
-      `_on_slm_downloaded`.
-      `ResearchMixin` — 18 методов: `_reset_research_state`,
-      `_on_research_mode_detected`, `_on_thought_chunk`,
-      `_on_final_answer_started`, `_on_final_chunk`,
-      `_on_research_summary_ready`, `_should_show_passport`,
-      `_show_research_passport`, `_pipeline_status_label`,
-      `_update_pipeline_status`, `_pipeline_tooltip`, `_ensure_orchestrator`,
-      `reset_pipeline`, `_on_pool_loaded`, `_on_pool_error`,
-      `_on_orchestrator_result`, `_on_orchestrator_event`,
-      `_on_pool_progress`.
-      MRO: `class ChatPanel(QWidget, BackendsMixin, ResearchMixin)` —
-      QWidget первым (PySide6 требование). Все поля объявлены в
-      `ChatPanel.__init__`, миксины обращаются через `self`. Внешний API
-      ChatPanel не изменился. `panel.py` уменьшился с ~2600 до ~1900
-      строк. Тест MRO — `tests/ui/test_panel_mro.py`.
-- [ ] `QCommandLine` вместо `QAction` для меню. На macOS `QAction`-шорткаты
-      всё равно уходят в системное меню; `QCommandLine` даёт выигрыш только
-      при появлении CLI-режима (`ollidesk --headless`). Отдельная задача.
+### 0.4 Двойной вывод list_directory и дубли в реестре инструментов — `[x]`
+Проблема (найдено при аудите): `tools/file_ops.py::list_directory` содержал ДВА
+одинаковых `try`-блока с append в `dirs`/`files` — каждый файл и каталог выводился
+дважды. Модель видела удвоенную структуру проекта, тратила контекст и делала ложные
+выводы. `tools/registry.py::ALL_TOOLS` содержал дубли `search_codebase` и
+`run_shell_command` — список переставал быть источником правды о составе инструментов.
+- [x] Удалить второй `try`-блок в `list_directory`, оставить один + `except OSError`.
+- [x] Убрать дубли из `ALL_TOOLS`; тест-гард на уникальность имён
+      (`tests/tools/test_registry_unique.py` — проверяет и `__name__`, и `ToolSpec.name`).
+- [x] Решить судьбу `apply_patch`: оставлен ВНЕ `ALL_TOOLS` как осознанное ограничение —
+      его регистрирует локально только `Orchestrator._apply_patches` в coding-флоу
+      (см. AGENTS.md §4). В обычном ReAct-реестре правки кода недоступны.
+Критерии приёмки 0.3 формулировать по фактическому реестру режима.
+Тесты: `tests/tools/test_file_ops.py` (листинг без дублей),
+`tests/tools/test_registry_unique.py`.
 
-`MainWindow` из «всё-в-одном» превратился в UI-оркестратор: владеет
-виджетами прогресса/статуса и подключает сигналы контроллеров к своим
-слотам, но не знает про `QFileSystemModel`, `GitStatusDelegate`,
-`IndexingThread` и `ProjectState`. Приватная связь `MainWindow ↔ chat_panel`
-(прямой доступ к полям) заменена на 5 публичных методов `ChatPanel`
-(см. выше).
+---
 
-### 2.5 EventBus и структурированные события (OlliDesk 2.0)
+## Фаза 2 — Архитектурные остатки
 
-**Боль:** «логи информативнее UI, пользователь не понимает, почему программа не отвечает».
+### 2.3 Управление потоками и отмена — `[~]` частично
 
-- [ ] **`core/event_bus.py`**:
-  - `EventBus(QObject)` — синглтон с сигналом `event_emitted(str, dict)`.
-  - `EventBus.emit(kind: str, payload: dict)`.
-  - `EventBus.subscribe(kind: str, callback) -> Unsubscribe`.
-  - `EventBus.clear()` — для тестов.
-- [ ] **Схема событий** (`core/events.py`, Pydantic-модели):
-  - `rag.search.started` / `rag.search.found` / `rag.search.empty`
-  - `llm.request.sent` / `llm.first_token` / `llm.generation.done`
-    (поля: `ttft_ms`, `tokens_per_sec`, `model`)
-  - `tool.started` / `tool.finished` / `tool.error`
-    (поля: `name`, `args_hash`, `duration_ms`, `is_error`, `error_category`)
-  - `phase.changed` (research: RECON → DEEP_DIVE → …)
-  - `index.started` / `index.progress` / `index.finished`
-  - `slm.loading` / `slm.loaded` / `slm.failed`
-  - `orchestrator.event` (уже есть `on_event` в `Orchestrator.run` — дублировать в EventBus)
-- [ ] **Loguru-sink** в `core/logger.py`: для `level >= INFO` эмитит
-      `EventBus.event_emitted("log", {level, message, source, timestamp})`. Все
-      текущие `logger.info`-строки становятся видимыми в UI без переписывания модулей.
-- [ ] **Точки эмита:**
-  - `fs/vector_store.py::search` — `rag.search.*`.
-  - `agents/agent_loop.py` — `tool.*`, `llm.*`.
-  - `agents/orchestrator.py::run` — `orchestrator.event` (через существующий `on_event`).
-  - `ui/indexing_controller.py` — `index.*`.
-  - `ui/chat/backends.py::_on_slm_loaded` — `slm.*`.
-- [ ] **UI-подписка:** `ui/widgets/live_events.py::LiveEventsPanel` (сворачиваемая
-      панель под чатом, высота 120 px, авто-скролл, фильтр «только важное»,
-      кнопка «Очистить»). `ChatPanel._setup_ui` создаёт панель и подписывается
-      на EventBus.
-- [ ] **Индикатор «программа работает»:** `StatusDashboard` — пульсирующая точка
-      (`QTimer 500 мс`) пока `_generating=True`; tooltip — последнее событие
-      из EventBus.
-- [ ] **Статус-строка «по этапам»** вместо «🤔 Думает…»: `🔍 Поиск по коду →
-      📖 Чтение 3 файлов → 🧠 Генерация (TTFT 1.2 с) → ✍️ 42 tok/s`. Источник — EventBus.
-- [ ] **Тесты:** `tests/core/test_event_bus.py` (subscribe/emit/unsubscribe,
-      sink), `tests/ui/test_live_events.py` (панель не создаёт reactive
-      computations при вызове, как `toast-owner` в OpenCode).
+**Сделано:** `_do_check_ollama` переведён на `_OllamaCheckThread` (сигналы
+`result(bool)` + `models_ready(bool, list)`); `_save_project_state` — в
+`IndexingController._on_thread_finished` без повторного `scan_project` на GUI-потоке;
+`GitStatusDelegate._do_refresh` — на `QThreadPool` + `_GitStatusWorker`;
+`_stop_all_threads` без `new_event_loop`; `IndexingThread.state_ready` отдаёт готовое
+состояние из worker'а; `AgentChatThread` хранит `_asyncio_task` и отменяет её по «Стоп»,
+закрытие окна — `request_cancel()` + `wait()` без `terminate()`.
 
-### 2.6 ToolSpec v2 и capabilities (OlliDesk 2.0)
+- [x] **Единый `ThreadPool`/`TaskManager`.** `ui/task_manager.py::TaskManager` —
+      глобальный лимит `MAX_CONCURRENT = 4`, FIFO-очередь, монопольные (`exclusive`)
+      задачи выполняются по одной, `submit(key=...)` заменяет ещё не запущенную задачу
+      (быстрые повторные клики не плодят `Llama()`). Watchdog по `isFinished()`
+      страхует потоки, перекрывшие `finished` своим сигналом. Через пул идут загрузка
+      SLM и парка моделей, benchmark; критический путь (`AgentChatThread`, RAG, `web_search`,
+      индексация) запускается напрямую, чтобы поиск не ждал очереди. Регрессия:
+      `tests/ui/test_task_manager.py`.
+- [x] `[блокер 12.1]` Безопасная отмена индексации при смене проекта. Сейчас
+      `IndexingController.stop()` делает `quit()` + `wait(2000)`, но `IndexingThread.run()`
+      выполняет `asyncio.run(...)` без Qt event loop — `quit()` ничего не останавливает.
+      Старый поток доживает до конца, его `state_ready` перезаписывает `_state_to_save`,
+      а `_on_thread_finished` сохраняет состояние СТАРОГО проекта в `project_state.json`
+      НОВОГО (`_project_path` уже переключён) → порча инкрементального индекса.
+      Минимум до 12.1: generation-счётчик (отбрасывать сигналы устаревшего потока) +
+      отписка сигналов при `configure()`. Реализовано в `IndexingController`:
+      `generation` + проверка `sender()`, отсоединение/удержание старых потоков.
+      Полный вариант — `IndexingProcess` (ниже), остаётся в 2.3.
+- [x] **Гарантированная отмена `asyncio`-задач** (`asyncio.Task.cancel()`) вместо флага
+      `cancel_request()`. `AgentChatThread` держит `_asyncio_task`, `request_cancel()`
+      кооперативно будит ожидание tool-подтверждения и вызывает `Task.cancel()` в loop
+      потока. Регрессия: `tests/ui/test_agent_thread_cancel.py`.
+- [x] **`PullThread` → `_DownloadThread`.** Объединены в
+      `ui/dialogs/download_threads.py::ModelDownloadThread` (`for_ollama` / `for_slm`):
+      общий прогресс (`progress_percent`/`progress_message`), единый `sig_finished`.
+      Запись в `slm_models.yaml` выполняет диалог до старта скачивания — поток про
+      каталог не знает. Регрессия: `tests/ui/test_download_threads.py`.
+- [x] **Корректно отменять/удалять потоки при закрытии окна** (`closeEvent`).
+      `MainWindow._stop_all_threads` вызывает `_stop_generation(allow_terminate=False)`,
+      `ChatPanel.shutdown` дополнительно ждёт `AgentChatThread` до 5 с. Если поток не
+      завершился — только предупреждение, без `terminate()` (состояние asyncio не рушится).
+- [ ] **`[новое]` Долгие задачи — в отдельные процессы** (`multiprocessing`/`QProcess`):
+  - **`ui/indexing_controller.py`**: `IndexingThread` → `IndexingProcess` (можно
+    убить без «залипания» GUI); при `kill()` — потеря только прогресса одного
+    проекта, не всего приложения.
+  - **`agents/lsp_bridge.py`**: LSP-сервер уже subprocess — добавить `QProcess`-обёртку
+    для управления жизненным циклом из GUI-потока (сейчас `subprocess.Popen` через
+    `asyncio.create_subprocess_exec`, что на Windows иногда висит при kill).
+  - **`agents/slm_optimizer.py`**: тяжёлый benchmark (4.7.B) — в отдельный процесс.
+  - **Правило:** поток нельзя убить чисто, процесс — можно; для задач >5 с — только процесс.
+  - **Тесты:** `tests/ui/test_indexing_process.py` (mock `QProcess`).
 
-**Боль:** «инструменты опасны, не хватает контракта и авторизации».
+### 2.4 QCommandLine вместо QAction — `[ ]`
 
-- [ ] **`agents/tool_registry.py::ToolSpec`** — immutable dataclass:
+На macOS `QAction`-шорткаты уходят в системное меню; `QCommandLine` даёт выигрыш только
+при появлении CLI-режима (`ollidesk --headless`). Отдельная задача; сейчас приоритет низкий,
+потому что Windows-only и CLI не нужен.
+
+### 2.8 Миграция `ChatService.build_agent_context` — `[ ]`
+
+`core/services/chat_service.py::ChatService.build_agent_context` готов. Дублирование
+внутри `ChatPanel` УЖЕ устранено: `_do_chat`/`_do_agent` вызывают общий
+`_build_agent_context(mode, rag_context)` (AGENTS.md §3). Остаток — не дедупликация,
+а перенос сборки из виджета в сервис, чтобы `ChatPanel` не знал про `SecurityPolicy`,
+`load_agents_context` и `ProjectService`. Требует прогона `AgentChatThread`-тестов +
+ручной проверки research/coding-флоу. Риск регрессии средний.
+
+- [ ] Заменить тело `ChatPanel._build_agent_context` на:
   ```python
-  @dataclass(frozen=True)
-  class ToolSpec:
-      name: str
-      description: str
-      schema: dict
-      modes: list[AgentMode]
-      policy: ToolPolicy
-      capabilities: frozenset[Literal["fs.read","fs.write","net","shell","git","ui","secrets"]]
-      is_mutating: bool
-      category: str  # "filesystem" | "shell" | "network" | "git" | "info"
-      timeout_s: int = 30
-      max_output_chars: int = 5000
-      idempotent: bool = False
+  snapshot = ChatRequestSnapshot(
+      system_prompt=combined, rag_context=merged_rag,
+      agents_context=agents_context, project_root=self.project_root,
+      project_name=self._project_name(), project_map=self._project_map_text(),
+      vector_store=self.vector_store, num_ctx=self._router.num_ctx,
+      search_cache=raw_cache, attached_files=self._attached_files or None,
+      hypotheses=self._hypotheses, extra_rules=self._project_rules(),
+      security=security, memory_service=self._ensure_memory_service(),
+      profile=self._profile, app_config=self._safe_load_config(),
+      git_context=self._build_git_context(),
+  )
+  context = ChatService.build_agent_context(snapshot, mode=mode)
   ```
-- [ ] **`@tool`** принимает `capabilities: list[str]`, `timeout_s`,
-      `max_output_chars`, `idempotent`. Дефолт `capabilities` — `{"fs.read"}`.
-  - `read_file`/`list_directory`/`search_codebase`/`read_attached_file` — `fs.read`.
-  - `write_file`/`apply_patch`/`run_shell_command` (dangerous) — `fs.write`/`shell`.
-  - `web_search`/`get_weather`/`get_exchange_rate` — `net`.
-  - `get_git_status`/`create_snapshot`/`undo_last_snapshot`/`git_commit` — `git`.
-  - `record_hypothesis`/`update_hypothesis`/`list_hypotheses` — `ui`.
-- [ ] **`ToolRegistry.get_spec(name) -> ToolSpec`** — единая точка доступа.
-- [ ] **`ToolRegistry.execute`** проверяет `capabilities` **до** выполнения
-      (см. 2.7 Policy Engine).
-- [ ] **Тесты:** `tests/agents/test_tool_spec.py` — capabilities у всех
-      зарегистрированных инструментов, immutable, `timeout_s > 0`.
-
-### 2.7 Policy Engine (OlliDesk 2.0)
-
-**Боль:** «политики раскиданы по трём местам, приоритет неочевиден».
-
-- [ ] **`core/policy.py::effective_policy(tool_spec, profile, security, config) ->
-      EffectivePolicy`** — единая точка:
-  ```python
-  @dataclass(frozen=True)
-  class EffectivePolicy:
-      policy: ToolPolicy  # auto | ask_first | excluded
-      allowed: bool
-      reason: str  # "profile" | "security" | "config" | "default"
-  ```
-- [ ] **Приоритет (сверху вниз):**
-  1. `SecurityPolicy` (confidential → всё `net`/`shell`/`git` = `excluded`).
-  2. `ProfileConfig.tool_policies` (самый сильный).
-  3. `AppConfig.tool_policies`.
-  4. Декоратор `@tool(policy=...)`.
-- [ ] **Дефолт по capabilities:**
-  - `fs.read` → `auto`.
-  - `fs.write` → `ask_first`.
-  - `net` → `ask_first` (кроме `get_weather`/`get_exchange_rate` — `auto`).
-  - `shell` → `excluded` в профиле `research`/`learning`, `ask_first` в `development`.
-  - `git` → `ask_first` (кроме `get_git_status` — `auto`).
-  - `secrets` → `excluded` всегда (даже в development).
-- [ ] **`ChatPanel._build_registry`** использует `effective_policy` для каждого
-      инструмента; `_apply_config_policies` удаляется (логика в Policy Engine).
-- [ ] **`ToolRegistry.execute`** вызывает `effective_policy` и возвращает
-      `ToolResult(is_error=True, error_category=FIX_ARGUMENTS, content="Заблокировано
-      политикой: …")` без выполнения.
-- [ ] **Тесты:** `tests/core/test_policy.py` — 20+ кейсов (профиль, security,
-      capabilities, приоритет).
-
-### 2.8 Application Services (OlliDesk 2.0)
-
-**Боль:** «UI знает про `QFileSystemModel`, `ProjectState`, `SessionStore`,
-`VectorStore` напрямую; тяжело тестировать».
-
-- [ ] **`core/services/`** — чистые Python-сервисы без Qt:
-  - `session_service.py` — создание/удаление сессий, `parts_json`, миграции.
-  - `chat_service.py` — отправка сообщений, отмена, стриминг (через `EventBus`).
-  - `tool_service.py` — `execute_tool(invocation, context)`, audit, метрики.
-  - `model_service.py` — выбор модели, `ModelCatalog`, `auto_select`.
-  - `project_service.py` — `ProjectIntel`, `repomap`, `git_context`.
-- [ ] **`ui/*_controller.py`** переписываются на сервисы: `ChatPanel` вызывает
-      `ChatService.send()`, `IndexingController` — `ProjectService.index()`,
-      `FileTreeController` — `ProjectService.list_files()`.
-- [ ] **Тесты сервисов без Qt** — покрытие ≥80% на критичных путях
-      (сессия, отмена, policy, audit).
-
-### 2.9 AsyncResource для Qt (OlliDesk 2.0)
-
-**Боль:** «Suspense-подобные flash/blank/resize в Qt».
-
-- [ ] **`ui/state/async_resource.py::AsyncResource[T]`** — guard-паттерн
-      из OpenCode, адаптированный под Qt:
-  ```python
-  class ResourceState(StrEnum):
-      IDLE = "idle"
-      LOADING = "loading"
-      READY = "ready"
-      REFRESHING = "refreshing"
-      ERROR = "error"
-
-  class AsyncResource(Generic[T]):
-      state: ResourceState
-      latest: T | None
-      error: Exception | None
-      def loaded(self) -> bool:  # state in ("ready","refreshing")
-      def value_or(self, default: T) -> T
-  ```
-- [ ] **Правило:** UI не рисует пустоту, если `state in ("loading","refreshing")`
-      и есть `latest`. Guard: `loaded = r.state in ("ready","refreshing")`,
-      `items = r.latest if loaded else cached`.
-- [ ] **Использование:** model list (Ollama), session history, settings,
-      project tree, RAG-sources.
-- [ ] **Тесты:** `tests/ui/test_async_resource.py` — не «мигает» при
-      `refreshing`, отдаёт `latest`, сообщает ошибку.
+- [ ] Прогнать `tests/agents/test_agent_loop*`, `tests/ui/test_history_*`,
+      `tests/ui/test_tool_call_card.py`.
+- [ ] Ручная проверка: research-вопрос (уходит в Orchestrator), обычный чат
+      (уходит в AgentLoop), coding-задача (уходит в `_run_coding_flow`).
 
 ---
 
-## Фаза 4.9 — Версионирование промптов в Git (идея из `Roadmap.md`, требует оценки)
+## Фаза 4 — Остатки по моделям и ReAct
 
-Идея из `docs/Roadmap.md`: «История промтов — сохранять изменения промтов в Git (если проект
-под контролем версий), чтобы можно было отслеживать изменения». Сознательно вынесено из
-Фазы 4 в отдельный раздел: объём и польза неочевидны, поэтому сначала нужна оценка.
+### 4.5 Модели SLM и Hardware-Aware каталог — `[~]` частично
 
-- [ ] **Оценить необходимость доработки и её пользу.** Вопросы для решения:
-  - Редактор сейчас правит только **глобальные** промпты (`~/.ollidesk/system_prompts`,
-    `~/.ollidesk/roles`), которые не принадлежат репозиторию проекта. Версионирование имеет
-    смысл только для проектных промптов (`<проект>/.ollidesk/...`) — значит, редактор надо
-    сперва научить их редактировать.
-  - Не дублирует ли это обычный `git log` по файлу? Если пользователь и так коммитит проект
-    сам, ценность только в удобстве (авто-коммит / просмотр истории из UI).
-  - Риск: авто-коммиты из приложения в чужой репозиторий (перемешивание с рабочими
-    изменениями, неожиданная запись в индекс). Нужен явный opt-in и коммит только этих файлов.
-  - Альтернатива без коммитов: вкладка «История» в редакторе (`git log`/`diff` выбранного файла).
-- [ ] (после оценки) Реализовать выбранный вариант: авто-коммит проектных промптов при
-      сохранении **или** просмотр истории через `git log`, **или** снапшот через
-      `tools/git_ops.py`.
+**Сделано:** `slm_models.yaml` с `schema_version=1` (`core/slm_models_io.py`), каталог
+вынесен из `config.yaml`; Qwen3-Coder-30B-A3B (MoE), Qwen2.5-14B, Qwen2.5-Coder-32B —
+в `_DEFAULT_SLM_MODELS`; HF-поиск (`agents/hf_search.py`, `ui/dialogs/hf_dialog.py`).
+
+- [ ] **Расширение каталога под разные сценарии.**  В  `SLMModelInfo`  добавить поля
+ `task_tags: list[str]`  (например,  `["chat", "coding", "reasoning", "docs", "fast"]` )
+и `recommended_for`. Поля добавлять в той же `schema_version=2`, что 4.9/4.10
+(одна миграция `slm_models_io.py`, не три).
+- [ ] Не плодить вторую таксономию: `tags` уже используют `select_park`,
+`_apply_coder_highlight` и `detect_tags`. Зафиксировать маппинг `task_tags ↔ tags`
+(coding↔coder, reasoning↔reasoning, fast↔router/planner); `task_tags` — только для
+рекомендатора (4.7.E), отбор ролей оставить на `tags`.
+- [ ] Миграция не сохранится без правки `ensure_slm_models_file`: файл перезаписывается
+только при изменении списка `id`/длины, поэтому новые ПОЛЯ у существующих записей
+в YAML не попадут. Условие перезаписи — сравнение `schema_version` или полного dump.
+Дополнительно `SLMConfig._sync_builtin_models` пересобирает builtin-записи из кода и
+теряет пользовательские правки новых полей — сохранять их по аналогии с `merge_with_defaults`.
+Заполнить для моделей:
+      - `Qwen2.5-7B-Instruct` (Q4_K_M/IQ4_XS) — чат, быстрый ассистент.
+      - `Qwen2.5-Coder-7B-Instruct` (Q4_K_M) — локальная разработка (Python/C#).
+      - `Qwen2.5-Coder-14B-Instruct` (Q4_K_M) — сложный кодинг.
+      - `DeepSeek-R1-Distill-Qwen-32B` (Q4_K_M) — reasoning, анализ документов,
+        просветительские задачи. Теги `["reasoning", "docs", "analyst_pro"]`.
+      - `Phi-3.5-mini` или `Qwen2.5-3B-Instruct` (Q4_K_M) — минимальные требования
+        (от 8 ГБ RAM), быстрые служебные задачи.
+- [ ] **Q8_0 в каталог для 7B/14B.** Сейчас в `_DEFAULT_SLM_MODELS` есть `q4_k_m`/`q5_k_m`/
+      `q6_k`, но Q8_0 только для 1.5B. Добавить `qwen2.5-7b-instruct-q8_0` и
+      `qwen2.5-14b-instruct-q8_0` (≈8 и ≈15 ГБ; на ПК с 32+ ГБ RAM влезают, качество
+      близко к fp16).
+- [ ] **Решение по `@dir`:** сейчас `_on_directory_attach_requested` намеренно не сбрасывает
+      сессию и не добавляет в `recent_projects` (каталог «прикрепляется» к текущему чату).
+      Альтернатива — «полный перезаход как `File → Open Project`». Решение за
+      пользователем; менять не обязательно, но зафиксировать в `.ollidesk/rules.md`.
+
+### 4.6.B Temperature для PLAN/AGENT — `[~]`
+
+**Сделано:** `_TEMPERATURE_BY_OP` в `LocalLLMClient` умеет давать 0.0 для
+`tool_call`/`plan`/`classify`/`critique`, 0.35 для `synthesis`/`regen`.
+
+**Сделано (дополнение)**: `AgentLoop.run` УЖЕ передаёт
+`op_type="tool_call" if tools_to_send else "synthesis"`.
+
+- [ ] Остаток: `op_type` не передаётся в `_final_call_no_tools` и в regen-ветке
+      `_verify_and_maybe_regen` — там срабатывает `_DEFAULT_TEMPERATURE = 0.0`, то есть
+      именно финальный синтез и регенерация остаются «сухими». Передать `synthesis` и `regen`.
+- [ ] `Orchestrator._gen` маппит `OpType.REGEN` в `op_type="plan"` (0.0) — регенерация
+      после verifier-fail идёт при температуре плана. Маппинг: SYNTHESIS→synthesis,
+      REGEN→regen, CLASSIFY→classify, PLAN→plan, CRITIQUE→critique.
+      Тест: `tests/agents/test_op_type.py` — правильный `op_type` во всех четырёх путях
+      (итерация с tools, forced synthesis, regen в AgentLoop, regen в Orchestrator).
+      Адаптивный `max_tokens` — вынесен в 4.6.E (единый владелец), здесь не дублируется.
+
+### 4.6.C `model_digest` в `ModelInfo` — `[ ]`
+
+- [ ] **`core/model_registry.py::ModelInfo`** — добавить `model_digest: str = ""`.
+      `ModelRegistry.sync_with_ollama` сравнивает `digest` из `GET /api/tags` с сохранённым
+      и сбрасывает `supports_tools`/`last_checked` в `None`, если хэш изменился (модель
+      переехала на новую версию — старые данные `supports_tools` невалидны). Иначе после
+      `ollama pull qwen2.5-coder:7b` UI может показывать «tools поддержаны», хотя на деле
+      модель могла потерять поддержку или наоборот.
+
+### 4.6.D Удалить мёртвый код — `[~]`
+
+- [x] **`ui/dialogs/model_manager_dialog.py::PullThread`** — объединён с `_DownloadThread`
+      в `ModelDownloadThread` (см. 2.3).
+- [~] **Закомментированные блоки** в `core/search_cache.py`, `fs/vector_store.py`, `main.py`
+      (в т.ч. закомментированный `_build_git_context` в `panel.py`) — почистить косметически.
+      ВНИМАНИЕ: `_OllamaCheckThread`, `_SLMLoadThread`, `_SLMDownloadThread` в `threads.py` —
+      ЖИВЫЕ классы, а не закомментированные блоки. Удалять их нельзя; чистка касается только
+      комментариев «было/стало» внутри них.
+- [ ] `AgentLoop.run`: блок обработки `budget.warning`/`budget.exceeded` продублирован
+      (два прохода с копией forced-synthesis для CHAT/PLAN). Второй не срабатывает из-за
+      флагов `*_emitted`, но это мёртвая ветка — удалить.
+- [ ] `agents/diagram.py::_short` — мёртвая строка `if "::" in … else False: pass`;
+      `_esc` не используется. Удалить.
+      4.6.E Единый контур output-бюджета (`max_tokens`) — `[ ]`
+      Единственный владелец темы «адаптивный max_tokens» (в 4.6.B и 11.7 — только ссылки).
+      Проблема: размер ответа задаётся в четырёх несогласованных местах:
+      `core/budget.OUTPUT_RESERVE` (резерв для расчёта ВХОДНОГО бюджета, SYNTHESIS=1100),
+      `AppConfig.slm.max_tokens` (1024) → `LocalLLMClient.max_tokens` (реальный cap генерации),
+      `ChatOptions.num_predict` (Ollama), `AgentContext.max_tokens` (4096, не используется).
+      Метода `Orchestrator._synthesize` нет — синтез идёт через `_gen(OpType.SYNTHESIS)`.
+      Поднять только cap → `_fit_messages`/`plan_budget` не урежут промпт под окно →
+      переполнение; поднять только reserve → ответы по-прежнему обрежутся на 1024.
+- [ ] Один источник значений: `OUTPUT_CAP: dict[OpType, int]` рядом с `OUTPUT_RESERVE`
+      (или пара значений в одной таблице), брать оба из одного места.
+- [ ] Проброс cap: `LocalLLMClient.chat` / `OllamaClient.chat` берут cap по `op_type`
+      (приоритет: явный `options.num_predict` > таблица > конфиг).
+- [ ] Согласовать `plan_budget.available_input` и `_fit_messages.reserve_tokens`:
+      reserve ≥ cap + safety, иначе промпт не помещается под окно.
+- [ ] Удалить неиспользуемое `AgentContext.max_tokens` либо связать с таблицей.
+      Стартовые значения (уточнить по 4.7.B): classify 64, plan 256, tool_call 192,
+      critique 192, module_summary 768, synthesis 3072, regen 2048.
+      Тесты: `tests/core/test_output_budget.py` (reserve ≥ cap для каждого OpType),
+      `tests/agents/test_max_tokens_by_op.py`.
+
+
+### 4.7.B Реальные прогоны benchmark — `[ ]`
+
+**Сделано:** `agents/benchmark.py` + `ui/dialogs/benchmark_dialog.py` — каркас готов,
+отчёт CSV/Markdown. Но замеры сейчас НЕ отражают рантайм (см. предусловие).
+
+- [ ] `[предусловие]` Починить инструмент, иначе цифры непригодны для 4.8/4.10:
+      `_resolve_slm_params` жёстко задаёт `target_n_ctx=4096`, не принимает `device`/`n_ctx_hint`;
+      `_measure_slm_model` создаёт `LocalLLMClient` БЕЗ `params=` → всегда f16 KV и
+      `flash_attn=False`, раскладка GPU вместо CPU-лейна пула; `is_thinking` не передаётся →
+      reasoning попадает в текст и искажает tok/s. Прогон q8_0 vs f16 и сетка 8k/16k/32k/64k
+      без этой правки физически невыполнимы.
+- [ ] Прогон моделей на референсном железе (Dell T1200 / 128 ГБ RAM) и минимальном
+      (8-16 ГБ RAM, без GPU): 7B/14B/32B на 8k/16k/32k/64k. Записать
+      `ttft_ms`/`tok_s`/`ram_mb` в `docs/BENCHMARK.md`. Без этих цифр нельзя обоснованно
+      настраивать авто-рекомендации (4.7.E) и выбирать между 7B и 14B в `_ModelPoolLoadThread`.
+- [ ] Прогон с `kv_cache_type=q8_0` vs `f16` — измерить выигрыш по RAM и потерю
+      обенно важно для CPU-analyst, где KV-кэш — значительная часть RAM.
+- [ ] A/B квантов (4.10): UD-Q4_K_XL vs Q4_K_M на одной модели (первый кандидат —
+      Qwen3-Coder-30B-A3B). Цифры — в `docs/BENCHMARK.md`, источник для советующих
+      рекомендаций. Кандидаты и пороги решения — в 4.10, здесь только методика.
+- [ ] `[предусловие]` A/B валиден только после правки инструмента: `_resolve_slm_params`
+      жёстко задаёт `target_n_ctx=4096` и не принимает `device`/`n_ctx_hint`,
+      а `_measure_slm_model` создаёт `LocalLLMClient` БЕЗ `params=` → всегда f16 KV,
+      `flash_attn=False`, GPU-раскладка вместо CPU-лейна пула; `is_thinking` не передаётся.
+      Без этой правки сравниваются не кванты, а разные режимы размещения.
+- [ ] Контроль переменных: одна архитектура, одинаковые `n_ctx`, `n_threads`, `n_batch`,
+      `kv_cache_type`, `device`, `temperature`/`op_type`, один набор промптов.
+      Меняется ТОЛЬКО файл кванта.
+- [ ] Прогоны: 3 промпта `BENCHMARK_PROMPTS` × 3 повтора (медиана, не среднее —
+      выбросы от page cache) + 2 задачи Coding Bench (`pass@1`) + 1 сценарий вызова
+      инструмента (tool success / invalid args).
+- [ ] Метрики в отчёте: TTFT ms, tok/s, pass@1, tool success, invalid args,
+      peak RAM/VRAM, время загрузки (первая / повторная).
+- [ ] Замер разброса: если разница между квантами меньше разброса прогонов —
+      в отчёте помечать «ничья», а не «выигрыш».
+- [ ] MoE Hybrid (4.8): CPU-only vs hybrid на T1200 — TTFT/tok/s/VRAM. Дефолт
+      `slm.moe_hybrid=off` до появления цифр.
+- [ ] Гиганты (4.10, по явному согласию): GLM-4.5-Air / gpt-oss-120b — время загрузки
+      Оценки до замера помечать «оценка».
+
+### 4.7.E Hardware-Aware Task Classifier & Recommender — `[~]`
+
+**Сделано:** `ModelPool.pick_role(task, ...)` — простейший rule-based выбор
+(`task in {"classify","plan","critique","tool"}` → PLANNER, иначе ANALYST).
+`agents/hardware_profile.py` уже умеет определять RAM/VRAM/CPU.
+
+- [ ] **`agents/task_classifier.py`** — начать **только** с rule-based (без LLM-классификатора).
+      ~30 строк регулярок и длин: «архитектура», «баг», «рефакторинг», «тест»,
+      «документация», «объясни», «проанализируй документ» → `TaskType` (`chat`, `coding`,
+      `reasoning`, `docs`, `fast`).
+- [ ] **`agents/model_recommender.py`** — `recommend_model(task_type, hardware, catalog) -> list[RecommendedModel]`.
+      Система **сама** сопоставляет требования модели с доступной RAM/VRAM пользователя
+      и возвращает ранжированный список с обоснованием.
+- [ ] Feedback loop (👍/👎). Отдельная простая задача — кнопки в UI-пузыре → запись
+      в `~/.ollidesk/feedback.db` → будущий few-shot для планировщика / коррекция
+      весов в `model_recommender`. Раньше LoRA/Self-RAG (отклонено в 4.7.F).
+- [ ] Тон рекомендаций — советующий (принципы в 4.10): «Совет», «На вашем железе…»,
+       без авто-переключения модели и без авто-скачивания.
+
+
+### 4.7.G Адаптивный UI и рекомендации — `[ ]`
+
+- [ ] **Model Recommendation Wizard** при первом запуске. OlliDesk сам определяет
+      железо через `hardware_profile.py` и предлагает 2-3 сценария использования
+      («Разработка кода», «Анализ документов/Обучение», «Просто общение»). На выходе —
+      рекомендованная модель, квантование и `n_ctx_hint`, записанные в `slm_models.yaml` и профиль.
+- [ ] **Визуальные рекомендации в UI (без принуждения):**
+      - `SLMModelsDialog` — колонка/бейдж «Рекомендуется для: coding, chat» (из `task_tags`).
+      - `PipelineSelectors` — при выборе роли `CODER` показывать подсказку «Для этой роли
+        рекомендуются: Qwen2.5-Coder-7B/14B».
+      - `StatusDashboard` — если активная модель не соответствует задаче (например, пишете код
+        на Qwen2.5-7B-Instruct, а в каталоге есть Coder), показывать ненавязчивый индикатор
+        «💡 Для кодинга рекомендована Qwen2.5-Coder-7B». Без авто-переключения.
+      - `ChatPanel` — при первом сообщении показывать совет «Похоже на задачу кодинга;
+      для неё лучше подходит coder-модель». Действие совета — открыть SLM-диалог или создать
+      новую сессию, НЕ hot-swap модели в текущем диалоге (AGENTS.md §12: разный `n_ctx`,
+      смена переполнит контекст). Координация с 12.3: в пресете Chat селекторы скрыты —
+      подсказки живут только там, где есть видимый контроллер (Agent), либо ведут в диалог.
+
+### 4.7.H Dynamic Ollama Modelfile — `[ ]`
+
+**Проблема:** Сейчас OlliDesk передает `num_ctx`, `temperature`, `num_thread` в API запроса к Ollama.
+Ollama применяет их на лету, но не оптимизирует граф под конкретное железо. Из-за этого
+теряется скорость на Windows (неверные `use_mmap`, `num_batch`, дефолтный `num_gpu`).
+
+**Что внедрить:**
+- [ ] **`agents/ollama_optimizer.py`** — генератор `Modelfile`.
+      На основе `hardware_profile.py` формирует:
+      - `PARAMETER num_ctx <n_ctx_hint>`
+      - `PARAMETER num_gpu <рассчитанный из VRAM>`
+      - `PARAMETER num_thread <физ. ядра>`
+      - `PARAMETER num_batch 512`
+      - `PARAMETER use_mmap true`
+      - `PARAMETER use_mlock <true, если RAM > 32 ГБ, иначе false>`
+      - `PARAMETER repeat_penalty 1.1`
+      - **НЕ включает `SYSTEM`** (промпт динамический).
+- [ ] **UI-кнопка «Оптимизировать»**: В `SLMModelsDialog` или `ModelManagerDialog`
+      добавить кнопку «Создать оптимизированную копию». OlliDesk запускает
+      `ollama create ollidesk-<имя> -f <временный_файл>` и предлагает переключиться на неё.
+- [ ] **Кэширование результатов**: Хранить хэш характеристик железа. Если железо не менялось
+      (или RAM/VRAM не пересчитывались), не пересоздавать модель каждый раз.
+- [ ] **Автоматический выбор в UI**: Если оптимизированная модель существует,
+      в `PipelineSelectors` показывать `ollidesk-optimized-qwen2.5-coder:7b`.
+
+### 4.7.I Intent Router (Fast-Path диалога) — `[ ]`
+
+**Проблема:** Отправка простейших ответов («Да», «Нет», «Спасибо») в LLM тратит
+ресурсы, создает задержку и провоцирует галлюцинации (модель начинает «рассуждать»
+над словом «Да»).
+
+**Что внедрить:**
+- [ ] **`agents/intent_router.py`** — rule-based определитель намерений:
+  - `Close` (`спасибо`, `понял`): завершение диалога без вызова LLM.
+  - `Clarify` (`объясни`, `почему`): передача в LLM с фокусом на объяснение.
+  - `Approve`/`Reject` — отдельный пункт ниже, не через `_send_message`.
+- [ ] Защита от ложных срабатываний: строгие регулярки (`^да[.!]?$`), проверка контекста.
+- [ ] Интеграция в `ChatPanel._send_message` — ТОЛЬКО `Close`/`Clarify` и только при
+      `_generating == False`. Ограничение: при `_generating=True` метод выходит сразу, а
+      подтверждение инструмента идёт через модальный `ToolConfirmationDialog.exec()` +
+      `threading.Event` в `AgentChatThread` — текст «да» в поле ввода до агента не доходит.
+- [ ] `Approve`/`Reject` — отдельным API подтверждения (кнопка/шорткат в диалоге →
+      `AgentChatThread.respond_to_tool`), а не парсингом ввода. ЗАПРЕЩЕНО авто-подтверждать
+      `shell`/`git`/`fs.write` по регулярке: это обход Policy Engine и записи `approved` в
+      audit.db. Любое подтверждение проходит `effective_policy` и попадает в аудит.
+- [ ] **Логирование**: Записывать в `EventBus` событие `intent.router.fast_path`,
+      чтобы отслеживать, сколько ресурсов сэкономлено.
+
+### 4.7.J GBNF Grammars для Tool-calls и Structured Outputs — `[x]`
+
+Единственный владелец темы GBNF (0.3 ссылается сюда и не дублирует задачу).
+Проблема: модели, особенно 7B, ошибаются в синтаксисе JSON при вызове инструментов;
+агент тратит итерации на ретраи, сжигая контекст и время.
+- [x] `[предусловие]` `LocalLLMClient.generate(grammar=…, json_schema=…)` теперь реально
+      пробрасывает параметры в `chat()`: `_resolve_grammar` строит `LlamaGrammar`
+      из строки GBNF или JSON Schema и передаёт его в `create_chat_completion`.
+      `agents/critic.py` с `CRITIC_SCHEMA` наконец получает гарантию JSON.
+
+**Что внедрить:**
+
+- [x] **Генератор GBNF**: `agents/gbnf.py` (`json_schema_to_gbnf`,
+      `build_tool_call_grammar`), в `ToolRegistry` — `get_gbnf_grammar(tool_name)`
+      и `get_tool_call_grammar(tool_names)`. Поддерживаются `type` (в т.ч. список),
+      `properties`/`required`, `items`, `enum`, `const`, fallback `any`.
+- [x] **Интеграция в `LocalLLMClient`**: `_resolve_grammar` передаёт грамматику в
+      `create_chat_completion` при `op_type="tool_call"` — но только opt-in
+      (`force_tool_grammar=True`), чтобы не отнимать у модели естественный текстовый финал.
+- [x] **Структурированные ответы**: явные `grammar`/`json_schema` из `generate()`
+      применяются всегда (классификатор, планировщик, критик).
+- [x] Fallback: при ошибке построения грамматики — `logger.exception` и текущий
+      текстовый `extract_tool_calls`.
+- [x] Ограничение (0.3): GBNF — только для `json`-диалекта. Модели с сильным нативным
+      приоритетом (Qwen3 XML / GLM-4.5 / harmony) обслуживаются парсером диалектов
+      `agents/tool_dialects.py`, грамматику к ним не применять.
+
+### 4.7.F Отклонено (для справки) — `[-]`
+
+- **LoRA-адаптеры, Self-RAG, дообучение, Multi-Agent** (Этапы 3–5 аудита): на ноутбуке
+  без GPU для обучения — недели работы без измеримого результата.
+- **«Переключение за ~100 мс простой сменой указателя»** — нереалистично: LRU решает
+  именно эту задачу, выигрыш — разница между загрузкой и обращением к прогретой модели.
+
+### 4.8 MoE Hybrid: Attention/Router в VRAM, эксперты в RAM — `[ ]`
+
+Основа: `Agents3_MoE_from_Google.md`. Патч Google — ориентир, НЕ копипаст:
+сигнатуры и поля в реальном коде отличаются. Инференс стандартных GGML-типов
+изменений не требует; работа — в размещении весов.
+- [ ] `agents/gguf_reader.py`: детект MoE (`{arch}.expert_count`, `expert_used_count`)
++ парсинг секции tensor-info (сейчас пропускается) с таблицей block-size по GGML-типам
+(Q4_K_M — блочный, не `numel×bytes`) + учёт split-частей. Поля GGUFMeta только
+ДОБАВЛЯТЬ (`expert_count`, `non_expert_size_mb`, `shared_expert_size_mb`,
+`total_size_mb`); существующие `n_layer`/`n_ctx_train` и KV-property не переименовывать.
+- [ ] `agents/slm_optimizer.py`: ветка `_try_optimize_moe_hybrid` между стратегией 1
+и fallback. Новые поля `OptimizedParams`: `placement_mode`, `tensor_buft_overrides`.
+`n_ctx` hybrid = остаток usable VRAM после non-expert весов (q8 KV + flash_attn).
+- [ ] `agents/local_llm_client.py`: проброс `tensor_buft_overrides` в `Llama(...)`;
+проверка поддержки через `inspect.signature(Llama.__init__)`.
+- [ ] Безопасный fallback: если wheel без overrides — повторный `optimize` без hybrid
+→ CPU-only. НЕ просто убирать overrides при `n_gpu_layers=-1` (все эксперты в 4 ГБ → OOM).
+- [ ] `ui/chat/threads.py::_ModelPoolLoadThread.factory`: проброс новых полей
+(factory пересобирает `OptimizedParams` поле-за-полем). Device: для MoE-analyst
+`device="HYBRID"` (или AUTO), dense-analyst остаётся CPU.
+- [ ] `agents/slm_selector.py`: бонус за `is_moe` внутри `_score_model` при
+«мало VRAM + много RAM»; сигнатуры `select_pair`/`select_park` НЕ менять.
+- [ ] Проверить wheel на `tensor_buft_overrides`; при отсутствии — сборка/обновление
+(стык с `docs/Notes.md` и backlog `uv.lock`).
+- [ ] Конфиг `slm.moe_hybrid: auto|off` (дефолт off до цифр 4.7.B).
+Применимость per-model: считать из tensor-stats, не предполагать. gpt-oss-120b
+non-expert может уложиться в ~3.1 ГБ usable + q8 KV modest ctx; GLM-4.5-Air —
+вероятно нет → CPU-lane. Решение принимает оптимизатор.
+
+Тесты: `tests/agents/test_moe_hybrid.py`, `tests/agents/test_moe_selector.py`
+(адаптированные под реальные API: `HardwareProfile.gpus: tuple`, `CPUInfo.model`;
+конвенции §9 AGENTS.md).
+При закрытии: AGENTS.md §12 — правило «для MoE Hybrid n_ctx ограничивается остатком
+VRAM после non_expert_size_mb».
+
+### 4.9 Хранилище моделей в раскладке LM Studio (общий каталог) — `[x]`
+
+Цель: один каталог моделей для OlliDesk и LM Studio. Канонический путь:
+`models/<publisher>/<repo-name>/<file.gguf>` (ровно два уровня вложенности).
+Идентичность уже готова: `SLMModelInfo.repo = "<publisher>/<repo-name>"` + `file`.
+- [x] Единый резолвер в `agents/download_slm.py`: `model_dir_for(repo, file)` +
+      рекурсивный индекс с кэшем и инвалидацией (`reset_models_dir_cache`, после
+      download/delete/move). Индекс обязателен: `select_park`/`_score_model` дёргают
+      `is_model_installed` на каждую модель — per-call `rglob` недопустим.
+- [x] Ключ индекса — `(repo, file)`, НЕ `filename`. В раскладке LM Studio одинаковые
+      basename в разных репо — норма (`mmproj-F16.gguf`, split-части, UD-варианты после
+      flattening); индекс по имени вернёт чужую модель. `is_model_installed` / `get_model_path` /
+      `get_file_status` принимают `repo_id` (ранее игнорировался) — сделано рабочим;
+      пробросить `info.repo`; вызовы без repo (`select_coder`, `benchmark_dialog`, `hf_dialog`)
+      перевести на info-aware вариант, а не на fallback по имени.
+- [x] Условие перезаписи YAML — см. 4.5, иначе `origin`/`mmproj_file` не сохранятся.
+- [x] Чтение двух раскладок: вложенная (приоритет) + старая плоская (legacy-fallback).
+Запись новых скачек — только вложенная. Split-части и `mmproj-*.gguf` — в той же
+папке модели (`model_total_size_mb` уже работает от `path.parent`, не трогать).
+- [x] Подпапки HF (Unsloth): `UD-Q4_K_XL/model-00001-of-00002.gguf` → flattening до
+`<publisher>/<repo>/<basename>`; `repo_subdir` хранить отдельно для `allow_patterns`.
+`_SPLIT_PART_RE` и `target_dir / filename` ранее ломались на слэше — исправлено.
+- [x] Импорт общего каталога: скан `*/*/*.gguf`, запись в `slm_models.yaml` с
+`repo="<publisher>/<dir>"`, `origin="local"`; `mmproj-*`/projector — не chat-модели,
+писать в опциональное поле `mmproj_file` (задел под фазу 5 vision).
+- [x] Мастер/настройки: опция «Каталог LM Studio» с автодетектом
+(`~/.lmstudio/models`, `~/.cache/lm-studio/models`); `DiskFreePill` уже считает по диску.
+- [x] Кнопка миграции «Перенести в раскладку LM Studio» в `SLMModelsDialog`:
+плоские → вложенные по `repo`; без записи каталога → `local/<stem>/` с предупреждением.
+Только с подтверждением; split-части переносятся целиком.
+- [x] `schema_version` 1→2 в `slm_models_io.py` (опциональные `mmproj_file`, `origin`,
+поля 4.5/4.10 — в той же миграции); `merge_with_defaults` сохраняет пользовательские записи.
+
+Правила совместимости (зафиксировать в AGENTS.md §12):
+чужие файлы не трогаем — удаление/«перекачать битый» только для записей своего каталога;
+временные файлы LM Studio не удалять и не считать «битыми моделями OlliDesk»;
+маркеры `.partial`/`.partial.meta`/`<stem>.split.partial` переезжают внутрь папки модели,
+`get_file_status` в переходный период проверяет и корень; SHA256-сверка с HF — только
+для скачек OlliDesk, импортированные получают `size_ok`; дедуп импорт/каталог — по
+резолвнутому пути.
+
+Точки правки: `download_slm.py` (`_resolve_model_path`, `_detect_parts_from_local`,
+`get_local_size_mb`, `get_file_status`, `delete_model`, `download_model*`,
+`_partial_path_for_split`, `get_model_paths` — embed искался плоским путём);
+`slm_models_dialog.py` (`_real_size_str`, `_update_models_dir_label`,
+`_on_change_models_dir`/`_move_models` — была плоская проверка и перенос в корень
+цели ломал раскладку LM Studio: сделано layout-aware); `hf_dialog.py` (передавать `repo_id` в `get_file_status`); `wizard.py`.
+Риски: длинные пути Windows (publisher+repo+filename может упереться в 260 символов;
+рекомендовать короткий корень, проверить на windows-job фазы 8); имена файлов
+`lmstudio-community` не всегда совпадают с HF — не матчить жёстко по имени.
+Тесты: `tests/agents/test_model_paths.py`, `tests/agents/test_download_nested.py`,
+`tests/core/test_slm_models_io_v2.py`, `tests/ui/test_slm_import.py`.
+Приёмка: свежая скачка видна в LM Studio без действий; каталог LM Studio подключается,
+модели грузятся и бенчмаркаются; старый плоский каталог продолжает работать.
+
+### 4.10 Динамические кванты (UD) и советующие рекомендации — `[ ]`
+
+Инференс UD не требует изменений (стандартные GGML-типы per-tensor). Работа —
+в каталоге, метаданных, скоринге и UX рекомендаций. Философия: совет, не приказ;
+пользователь принимает решение по локальным цифрам.
+- [ ] `SLMModelInfo`: `quant_family: "standard"|"unsloth_dynamic"|"imatrix"`,
+`quant_label` («UD-Q4_K_XL»), `tool_dialect: "json"|"qwen3_xml"|"glm45"|"harmony"`,
+`tools_verified: bool`. Схема v2 — та же миграция, что 4.9.
+- [ ] `_DEFAULT_SLM_MODELS`: UD-варианты РЯДОМ со стандартными (не заменять):
+Qwen3-Coder-30B-A3B UD-Q4_K_XL, Qwen3-4B-Instruct-2507 UD-Q4_K_XL,
+GLM-4.5-Air UD-Q4_K_XL, gpt-oss-120b (для gpt-oss проверить нативный MXFP4 —
+повторное квантование уже 4-битных весов может ухудшить качество; решать по A/B).
+`size_mb` брать из HF `files_metadata`, не оценивать.
+- [ ] `hf_search.detect_tags`: тег `udQuant` по «ud-»/«dynamic»; `a4b`/`a22b`;
+эвристика диалекта по repo (glm → glm45, gpt-oss → harmony, qwen3 → qwen3_xml).
+- [ ] `SLMModelsDialog`: regex кванта сейчас не ловит IQ4_XS (показывает «?») и теряет
+префикс UD — обновить (`ud-`, `iq\d`); бейдж «UD» + tooltip в одну фразу.
+- [ ] `slm_selector._score_model`: небольшой бонус за `unsloth_dynamic`, только если
+fit проходит с запасом на увеличенный размер. Fit — жёсткий гейт, качество — мягкий
+бонус; стандартные кванты не штрафуются.
+- [ ] «Режим архитектора» — НЕ новый AgentMode: существующий `Role.ANALYST_PRO` +
+`quality_mode` в Orchestrator. Гигант грузится по требованию (12.2), LRU-вытеснение
+с предупреждением (11.2).
+UX советов:
+- [ ] Никогда не авто-переключать модель/квант; не авто-скачивать >5 ГБ без явного
+согласия + проверки места (`DiskFreePill`).
+- [ ] Кнопка «Попробовать» = фоновое скачивание → быстрый A/B (3 промпта 4.7.B +
+2 задачи Coding Bench) → карточка сравнения с локальными цифрами → «Оставить» /
+«Вернуться». Одно действие, обратимо.
+- [ ] Формулировки: «Совет», «На вашем железе: …», «Попробовать», 👍/👎 (4.7.E),
+snooze/dismiss на совет.
+- [ ] Конфиг: `recommendations.enabled`, `recommendations.auto_download=false`,
+`recommendations.show_quality_hints=true`.
+
+Честная проверка железа (до того, как советовать): 7B Q4_K_M не влезает в T1200
+(веса ≈4.7 ГБ + KV q8@8k ≈0.22 ГБ + буфер 0.35 ГБ ≈ 5.25 ГБ > usable ≈3.1 ГБ;
+арифметика из docstring `model_pool.py`). IQ4_XS ≈4.2 ГБ — тоже нет. Быстрый
+VRAM-лейн — 3B (≈1.93 ГБ, уверенно) или 4B UD (оптимизатор решает по факту, ctx урезать).
+7B — CPU-lane (~2–3 tok/s). Ориентиры (помечать «оценка» до замера): gpt-oss-120b
+активных ~5.1B → ~5–9 tok/s CPU; GLM-4.5-Air активных ~12B → ~2–4 tok/s CPU;
+70 ГБ модель — загрузка с NVMe десятки секунд, RAM-эвикция при двух гигантах
+(70+65 > доступных ~110 ГБ) — Governor обязателен. Первый A/B-кандидат —
+Qwen3-Coder-30B-A3B UD-Q4_K_XL vs Q4_K_M (те же активные ~3B → тот же класс скорости).
+Гиганты — «архитектор по требованию», не daily driver.
+Кандидаты A/B (совет, не приказ; размеры — ориентир, точный брать из HF `files_metadata`):
+-  `Qwen3-Coder-30B-A3B-Instruct`  — UD-Q4_K_XL vs Q4_K_M (~17–19 ГБ), роль CODER.
+Активных ~3.3B в обоих → тот же класс скорости. Ожидание: качество правок выше при
+том же tok/s. **Первый кандидат.** Мерить: pass@1, tool success, invalid args, tok/s, TTFT.
+-  `Qwen3-30B-A3B-Instruct-2507`  — UD-Q4_K_XL vs Q4_K_M, роль ANALYST (research).
+Non-thinking (см. 0.3 `is_thinking`). Мерить: качество синтеза, `verify_ok`, tok/s.
+-  `Qwen3-4B-Instruct-2507`  — UD-Q4_K_XL vs Q4_K_M (~2.5–3.0 ГБ), роль PLANNER/ROUTER.
+Риск: UD тяжелее → может не влезть с q8 KV @8k. Если fit не проходит — оставить Q4_K_M
+или урезать `n_ctx`; решение принимает оптимизатор, не каталог.
+-  `Qwen2.5-Coder-3B`  — Q4_K_M (~1.93 ГБ) как baseline VRAM-лейна. UD-вариант
+советовать только при запасе fit ≥ 300 МБ.
+-  `GLM-4.5-Air`  — UD-Q4_K_XL (~65–70 ГБ), роль ANALYST_PRO. Активных ~12B →
+~2–4 tok/s CPU (оценка до замера). Мерить: загрузка с NVMe, RAM-эвикция,
+работает ли `tool_dialect="glm45"`.
+-  `gpt-oss-120b`  — нативный MXFP4 (~63 ГБ) vs UD/Q4-реквант, роль ANALYST_PRO.
+Активных ~5.1B → ~5–9 tok/s CPU (оценка). Веса уже 4-битные: повторное квантование
+может ухудшить качество сильнее, чем сэкономить размер — решать только по A/B.
+Мерить: качество против MXFP4, harmony-диалект, `tools_verified`.
+Не кандидаты (не советовать):
+-  `Qwen3-235B-A22B`  — в 4 битах ≈130+ ГБ > доступных ~110 ГБ RAM. Не влезает.
+-  `Qwen2.5-Coder-32B` ,  `DeepSeek-R1-Distill-32B`  — **dense, не MoE**: на CPU
+1–3 tok/s. Утверждение «MoE в 3–5 раз быстрее» к ним не относится.
+-  7B в VRAM — не влезает (арифметика выше); IQ4_XS ≈4.2 ГБ тоже нет.
+Пороги решения A/B (методика замера — 4.7.B, здесь только «что советовать»):
+- [ ] Советовать UD: `pass@1` не ниже baseline И (выигрыш ≥1 задачи Coding Bench
+ИЛИ tool success выше ≥10 п.п.) И tok/s не ниже baseline более чем на 10%
+И fit проходит с запасом ≥300 МБ.
+- [ ] Советовать стандартный квант: UD не дал выигрыша по качеству, либо tok/s
+упал >10%, либо запас fit <300 МБ. Формулировка честная: «на вашем железе
+выигрыша нет» — без «вы должны».
+- [ ] Ничья (разница в пределах разброса прогонов) → совет не показывать вообще.
+- [ ] Гигант не советуется на роль CODER, пока `tools_verified=false` (см. 0.3).
+- [ ] Все цифры — в `docs/BENCHMARK.md` с датой, железом и версией wheel.
+До замера в UI помечать «оценка», не выдавать за измеренное.
+Стоп-условия (когда совет не показывать):
+-  fit не проходит или запас <300 МБ;
+-  нет локальных цифр (только заявление вендора);
+-  пользователь уже отклонил этот совет (snooze/dismiss, 4.7.E);
+-  идёт скачивание или загрузка другой модели — не мешать.
+Тесты: `tests/agents/test_quant_detection.py`, `tests/agents/test_selector_ud_bonus.py`,
+`tests/agents/test_ud_advice_thresholds.py` (пороги: выигрыш/ничья/проигрыш, запас fit),
+`tests/core/test_slm_models_io_v2.py` (общий с 4.9).
+При закрытии: AGENTS.md §4 (поля каталога), §12 (UD — мягкий бонус, fit — гейт;
+совет только по локальным цифрам).
 
 ---
 
-## Фаза 4.5 — Модели SLM (отложено из разбора логов)
+## Фаза 5 — Мультимодальность: остатки
 
-Идеи из `RECOMEND.md` + рекомендации по моделям из `docs/HARD.md`, которые сознательно
-не реализованы в этой итерации. **В OlliDesk 2.0 добавляется `ModelCatalog` (9.3.3) и
-HF-поиск (9.3.1).**
+**Сделано:** `fs/image_extractors.py` (OCR), `fs/audio_extractors.py` (STT),
+`fs/video_extractors.py` (STT видео), `fs/document_extractors.py` (PDF/DOCX/PPTX/XLSX/RTF +
+OCR сканов), `fs/media_cache.py`; UI — drag&drop, «📎», превью изображений, `DocumentPreviewDialog`.
 
-- [x] **Qwen2.5-14B в каталоге SLM**: `_DEFAULT_SLM_MODELS` содержит три варианта
-      `qwen2.5-14b-instruct` (`q4_k_m`, `q5_k_m`, `q6_k`). На HF файл разбит на 2 части
-      (~4.5 ГБ), автопроверка частей через `HfApi.list_repo_files`
-      (`agents/download_slm.py::_detect_parts_via_hf`) подхватит это сама. Предупреждение
-      для UI: на T1200 (4 ГБ VRAM) `detect_optimal_gpu_layers` вернёт `n_gpu_layers ≈ 11`,
-      модель загрузится, но ~90 % уйдёт на CPU.
-- [ ] Для 14B при нехватке VRAM — уменьшать `n_ctx` до 2048 (экономит KV-кэш);
-      связать `n_ctx` с расчётом слоёв в `agents/slm_optimizer.py` (сейчас `optimize()`
-      уже подбирает `n_ctx` под бюджет VRAM+RAM, но без явного «14B → 2048» правила).
-- [ ] Рекомендация «умнее локальной 7B за счёт tool-use» — проверить `qwen2.5-coder:7b`
-      через Ollama как альтернативу: качество выше, VRAM можно отдать через `num_gpu`.
-- [ ] **Кодинг-модель Qwen-2.5-Coder-32B-Instruct** (из `HARD.md`): добавить в каталог SLM
-      под стратегию «точно» — `Q8_0` (≈34 ГБ RAM), контекст 16k–32k. Полностью на CPU
-      (4 ГБ VRAM не хватает даже на разумный offload), 2–5 т/с — приемлемо для разовых
-      сложных задач на 128 ГБ RAM. Покрывает Python / C# / Bash / Ansible одной записью;
-      альтернатива — `Qwen-3-Coder` соразмерного масштаба.
-- [ ] **Reasoning-модель DeepSeek-R1-Distill-Qwen-32B** (из `HARD.md`): добавить в каталог
-      SLM под сценарий анализа текстов и финансовых документов (МСФО/РСБУ, отчёты,
-      стратегии) — `Q8_0` (≈35 ГБ RAM). Цепочка рассуждений перед ответом + Qwen-база
-      дают русский язык; парсинг сырых данных и математика — той же Qwen-2.5-Coder-32B.
-- [~] **Квантование малых моделей: Q4_K_M → Q8_0/Q6_K** (из `HARD.md`): в
-      `_DEFAULT_SLM_MODELS` уже есть варианты `q5_k_m` и `q6_k` для 7B/14B, Q8_0 —
-      пока нет (для 1.5B есть `q8_0`). Сделать Q8_0 частью каталога (или выбором в
-      `slm_models_dialog`), чтобы один чекпоинт можно было скачать в двух квантах.
-- [x] Температура для дисциплины tool-call: дефолт `_DEFAULT_TEMPERATURE` в
-      `LocalLLMClient` снижен до `0.0` (в исходной версии плана было 0.3), добавлен
-      `_TEMPERATURE_BY_OP` с разными значениями для `classify`/`plan`/`tool_call`/
-      `critique`/`module_summary`/`synthesis`/`regen`. Дублирующий вызов одного инструмента
-      частично закрыт инструкцией в `_TOOL_USE_INSTRUCTION` и `max_iterations` в чате.
-      Языковая директива: `_LANGUAGE_INSTRUCTION` в начале system-сообщения
-      (`LocalLLMClient`) + `_LANGUAGE_DIRECTIVE` в конце промпта (`AgentLoop`) — лечит
-      дрейф Qwen2.5 на китайский. Для Ollama (`ChatOptions`) диапазон 0.3–0.5 ещё не
-      применён (см. 4.6.B).
-- [ ] `@dir` не сбрасывает текущую сессию — это сделано намеренно
-      (`_on_directory_attach_requested` не трогает историю чата и `recent_projects`).
-      Альтернатива «полный перезаход как `File → Open Project`» — заменить тело метода
-      на `self._do_open_project(path)`; решение за пользователем.
-- [ ] **`ModelCatalog`** (см. 9.3.3): вынести `_DEFAULT_SLM_MODELS` из `core/config.py`
-      в `~/.ollidesk/slm_models.yaml`; `_sync_builtin_models` → миграция при первом
-      запуске.
-- [ ] **HF search** (см. 9.3.1): вкладка «Поиск HF» в `SLMModelsDialog` через
-      `HfApi.list_models`/`model_info`/`list_repo_files`.
-- [ ] **Tags `coder`/`reasoning`** в `SLMModelInfo` (см. 9.3.2) + подсветка в
-      `PipelineSelectors`/`ProfilesSelector` для профиля «Разработка».
+### 5.1 Vision-модели через Ollama (backend) — `[ ]`
 
----
+`qwen2.5-vl:7b` / `llama3.2-vision:11b`.
+Отдельный `agents/vision_client.py` (без смешивания с основным чатом — vision требует
+`images` в payload, у `ChatMessage.images` это поле есть, но `ModelRouter` его
+игнорирует). На 4 ГБ VRAM — GPU offload = 0, всё на CPU; латентность
+20–60 с на картинку 800×600. Вызов — через `read_attached_file` (для картинок)
+или отдельный инструмент `describe_image(path, prompt)`. Политика — `ask_first`.
 
-## Фаза 4.6 — Надёжность ReAct-агента (из `React.md`)
+### 5.2 PDF/DJVU — `[ ]`
 
-`React.md` — разбор ReAct-цикла с привязкой к файлам. Ниже сведённые задачи с приоритетом.
-Обозначения: **Потом** — улучшает качество, но не блокирует работу;
-**Позже** — крупные подсистемы.
+`djvulibre` не реализован, нужен `djvulibre-bin` в системе;
+`pdf2image` уже конвертирует DJVU при наличии Poppler + djvulibre. Добавить
+ветку в `fs/document_extractors.py::extract_document` (`is_djvu()` + `_extract_djvu`).
+Генерация изображений (SD1.5 / SDXL / ComfyUI / Forge) — вне объёма OlliDesk.
 
-### 4.6.B — Потом: качество ответов
+### 5.3 Аудио → текст: движки STT и выбор по факту — `[ ]`
 
-- [x] **Step-awareness** (`React.md` 2.1): дописывать в system-промпт «Итерация N из M», на
-      последних итерациях — «следующий ответ должен быть Final Answer». Реализовано в
-      `agents/agent_loop.py::_build_system_prompt` через `iter_line` с `remaining <= 1`
-      и `remaining <= 3`.
-- [x] **Не бросать `AgentIterationLimitError`, а делать финальный вызов без tools**
-      (`React.md` 2.1): `_final_call_no_tools` вызывается и при повторе tool_calls, и при
-      лимите, и при исчерпании нуджей. `AgentIterationLimitError` бросается только если
-      сам финальный вызов упал.
-- [x] **Валидация Observation** (`React.md` 2.4): в `InvestigationState` добавлены
-      `attempted_calls` / `successful_observations`; в `AgentLoop.run()` между вызовами
-      инструментов и попыткой Final Answer стоит проверка `attempted > 0 and successful == 0`
-      (одноразовая — флаг `nudged_observation_failure`); при срабатывании в историю
-      вклинивается `_OBSERVATION_NUDGE` с требованием сменить стратегию (search_codebase,
-      list_directory, run_shell_command с Test-Path). В synthesis-фазе и на последней
-      итерации проверка отключена.
-- [x] **Классификация ошибок инструментов** (`React.md` 3.3): в `agents/tool_registry.py`
-      добавлен `ErrorCategory` (FIX_ARGUMENTS / DIFFERENT_PATH / RETRY_LATER /
-      REPORT_TO_USER) и `ToolResult.error_category`. `ToolRegistry.execute` маппит
-      `ValidationError` → FIX_ARGUMENTS, `FileNotFoundError` → DIFFERENT_PATH,
-      `httpx.TransportError`/`ConnectionError`/`TimeoutError` → RETRY_LATER,
-      остальное → REPORT_TO_USER. В `AgentLoop._create_tool_result_message` передаётся
-      `error_category`, к тексту ошибки дописывается `retry_hint` из `_RETRY_HINTS`
-      (после усечения, чтобы не потерялся). Нудж «все вызовы упали» — отдельный, поверх этой
-      классификации.
-- [x] **Внешний верификатор после `write_file`** (`React.md` 4.2): в `tools/file_ops.py`
-      добавлен `_verify_python_syntax` (`python -m py_compile` для `.py`, `CREATE_NO_WINDOW`,
-      таймаут 10 с, любые ошибки — тихий пропуск). `write_file` вызывает её после записи
-      и при ошибке дописывает к Observation `⚠️ Синтаксическая ошибка Python (py_compile):\n…`.
-      Для Orchestrator это уже было закрыто через `agents/verifier.py`; теперь
-      покрыт и `AgentLoop`.
-- [x] **История tool-сообщений в сессиях** (`React.md` 1.4): в `state/session_store.py`
-      добавлена колонка `parts_json TEXT` (ALTER TABLE идемпотентный, через
-      `PRAGMA table_info`), `save_message` пишет `message.parts` в JSON (плюс `content`
-      для обратной совместимости), `get_history` читает `parts_json` с фоллбэком на
-      `content`. `reasoning_content` и `tool_calls` теперь переживают перезагрузку
-      сессии — при условии, что они попали в `ChatMessage.parts` (см. 9.6 — сборка
-      `ChatMessage` из виджета при finish).
-- [x] **`slm.n_ctx: 4096` → 8192** (`React.md` 10.1): `SLMConfig.n_ctx` и `target_n_ctx`
-      теперь по умолчанию 8192. `_SLMLoadThread` сохранил дефолт параметра 4096, но
-      фактическое значение приходит из конфига. У Qwen2.5-7B запас есть.
-- [~] **`temperature` для PLAN/AGENT** (`React.md` 1.1): `_TEMPERATURE_BY_OP` в
-      `LocalLLMClient` умеет давать 0.0 для `tool_call`/`plan`/`classify`, но `AgentLoop`
-      не передаёт `op_type` — механизм есть, но не подключён. `ChatOptions` из
-      `AgentLoop` не передаётся вовсе.
-- [x] **Подключить сжатие истории** (`React.md` 1.2): вызывать компактор перед каждым
-      `client.chat`, иначе история вылетит за `n_ctx` на длинных сессиях. Сделано:
-      `agents/history_compactor.py` вызывается из `AgentLoop._compact_history` перед
-      отправкой на бэкенд.
-- [x] **`ChatMessageItem` рендерит `tool_calls`** (`React.md` 9.4): реализовано как
-      композитный пузырь — `ToolCallCard` встраивается в пузырь через
-      `ChatMessageItem.append_tool_call()`, вызывается из `panel._on_tool_started`.
-      В research-режиме параллельно работает `ChatThoughtStream` (сворачиваемый лог).
-- [x] **Кнопка «Продолжить» после исчерпания итераций** (`React.md` 9.3): в
-      `ChatPanel._setup_ui` добавлена `continue_btn` (скрыта по умолчанию);
-      `_on_iteration_limit_exceeded` показывает её и сбрасывает research-флаги;
-      `_continue_after_limit` перезапускает запрос с удвоенным лимитом
-      (`min(max(current*2, current+10), 200)`), используя сохранённые
-      `_last_run_params` (kind / text / mode / rag_context / max_iters).
-      `_do_chat`/`_do_agent` принимают `override_limit`; `_clear_chat`/`_stop_generation`/
-      `_send_message` скрывают кнопку. `AgentChatThread` при `AgentIterationLimitError`
-      больше не эмитит `error_occurred` — только `iteration_limit_exceeded` (это не сбой,
-      а исчерпание бюджета шагов).
-- [x] **`_CHAT_AUTO_TOOLS` в конфиг** (`React.md` 9.1): в `AppConfig` добавлено
-      `chat_auto_tools: list[str]` (со `default_factory`); `_build_registry` читает из
-      конфига и падает на встроенную константу при ошибке чтения. Проектный
-      `.ollidesk/config.yaml` может переопределить список (по аналогии с
-      `tool_policies` — проект без web-доступа уберёт `web_search`). `run_shell_command`
-      в список **не** входит — только AGENT-режим.
-- [x] **Бюджет RAG-контекста** (`React.md` 7.1): `ChatPanel._on_rag_results` и
-      `_on_agent_rag_ready` усекают `merged` до `rag_char_budget(self._router.num_ctx)`
-      через `truncate_to_chars`.
-- [ ] **Verifier в обычном AgentLoop** (см. Фаза 10.4): подключить
-      `agents/verifier.py` после финального ответа; при провале — не отдавать ответ,
-      а запросить регенерацию с `regen_hint`.
-- [ ] **Audit log** (см. Фаза 0.1.1): каждая запись `ToolResult` попадает в
-      `~/.ollidesk/audit.db` (timestamp, tool, args_hash, policy, approved, result_hash,
-      error, dangerous).
+Сейчас: `fs/audio_extractors.transcribe_audio` — faster-whisper CPU int8, модель
+`base`, `language=None` (автодетект), segments выбрасываются, текст режется до
+30 000 символов НА ДИСКЕ, вызов идёт на GUI-потоке. Для русской речи результат
+непригоден. Движок не выбирается — он зашит.
+Принцип: движок — сменный адаптер за единым контрактом, а не ветка в коде.
+Дефолт меняется ТОЛЬКО по цифрам 5.3-бенчмарка; до замера — faster-whisper.
 
-### 4.6.C — Позже: новые подсистемы
+- [ ] `[блокер]` STT/OCR на GUI-потоке: `ChatPanel._attach_audio` (и `_attach_video`,
+      `_attach_image`) вызывают экстрактор синхронно в слоте. Часовая запись = десятки
+      секунд замороженного окна. Вынести в QThread (минимум) или QProcess по правилу
+      2.3 «для задач >5 с — только процесс»; прогресс сигналами, отмена кооперативная.
+- [ ] Контракт `fs/stt/base.py::Transcriber` (Protocol):
+      `transcribe(path, *, language, model, options) -> TranscriptResult`.
+      `TranscriptResult`: `text`, `segments[{start,end,text}]`, `language`, `engine`,
+      `model`, `duration_s`, `timings{load_ms,run_ms}`, `error`.
+      `fs/audio_extractors.py` остаётся ФАСАДОМ: `transcribe_audio()` делегирует
+      выбранному движку, `AudioResult` расширяется новыми полями (обратная совместимость
+      с `fs/video_extractors.py` и `ChatPanel`).
+- [ ] Адаптеры (ленивый импорт, опциональные зависимости, отсутствие = graceful):
+      -  `faster-whisper`  (CTranslate2) — базовый, уже в зависимостях. Дефолт модели
+      `large-v3-turbo` вместо `base`; `language="ru"` явно, `vad_filter=True`,
+      `condition_on_previous_text=False`, `beam_size=5`, `initial_prompt` из глоссария.
+      -  `whisper.cpp`  (ggml) — родной сосед llama.cpp: GGUF-модели, CUDA-offload на T1200
+      (turbo ~1.6 ГБ влезает), общий стек сборки. Цена: отдельный wheel/бинарь под
+      Windows+py3.12 (та же wheel-проблема, что у llama-cpp-python), конфликт VRAM
+      с planner. Проверять через `pywhispercpp` или subprocess-бинарь.
+      -  `Vosk`  (Kaldi) — маленькие ru-модели (~50 МБ…1.8 ГБ), очень быстро на CPU,
+      стриминг. Цена: НЕТ пунктуации и регистра, ниже точность на свободной речи.
+      Кандидат на диктовку команд, не на совещания. Всегда требует слой нормализации (5.4).
+      -  `GigaAM`  (Sber) — специализирован по русской речи, ожидаемо лучший CER на
+      терминах/шуме. Цена: torch (уже есть через sentence-transformers), вес модели,
+      лицензия и доступность весов в РФ, наличие пунктуации у варианта — ПРОВЕРИТЬ.
+- [ ] Параметры в конфиге: `stt.engine`, `stt.model`, `stt.language` (по умолчанию `ru`),
+      `stt.device` (`cpu`|`cuda`), `stt.compute_type`, `stt.beam_size`, `stt.vad_filter`,
+      `stt.initial_prompt`. Загрузка модели ленивая, кэш весов в каталоге данных;
+      в рантайме сеть не нужна (миссия офлайна).
+- [ ] Сохранять segments (start/end/text) — сейчас теряются в `" ".join(seg.text)`.
+      Нужны для навигации, абзацев по паузам (5.4) и экспорта SRT/VTT (5.5).
+- [ ] НЕ резать транскрипт на диске: `MAX_TRANSCRIPT_CHARS` применять только к превью
+      в промпте (паттерн `attached_files.render` + `read_attached_file`), полный текст —
+      в FileStore (5.6).
+- [ ] Форматы: расширить `AUDIO_EXTENSIONS` (amr/3gp/aiff/ape/wv). Сейчас неизвестное
+      аудио-расширение проваливается в `_attach_file` и читается как текст → мусор в
+      контексте. ffmpeg обязателен; при отсутствии — явная подсказка установки.
+- [ ] VRAM: `stt.device=cuda` конфликтует с planner 3B (~2.9 ГБ) на usable ~3.1 ГБ.
+      Либо STT на CPU, либо строго после выгрузки planner — решать через 11.2 Governor,
+      не молча.
+      Бенчмарк-гейт (методика — 4.7.B, здесь набор и правило решения):
+- [ ] Эталонный набор: 3–5 русских записей с РУЧНОЙ эталонной расшифровкой
+      (диктовка; совещание 2 спикера; шумная запись; запись с терминами OlliDesk/Python).
+      Без эталона качество неизмеримо — набор подготовить ДО прогонов.
+- [ ] Метрики: CER/WER против эталона, realtime factor (сек обработки / сек аудио),
+      peak RAM/VRAM, время загрузки модели, наличие пунктуации/регистра (да/нет),
+      галлюцинации на тишине (VAD), устойчивость к автодетекту языка.
+- [ ] Правило смены дефолта: движок становится дефолтным, если CER ниже базового
+      на ≥3 п.п. ИЛИ realtime factor лучше ≥2× при CER не хуже базового. Иначе остаётся
+      faster-whisper. Ничья → дефолт не меняется. Цифры — в `docs/BENCHMARK.md`
+      (файл создать), до замера в UI помечать «оценка».
+      Тесты: `tests/fs/test_stt_contract.py` (единый TranscriptResult у всех адаптеров),
+      `tests/fs/test_audio_stt.py` (language/params проброшены, segments сохранены,
+      полный текст не обрезан), `tests/ui/test_attach_audio_async.py` (GUI не блокируется).
+      При закрытии: AGENTS.md §4 (`fs/stt/*`, поля конфига), §12 (движок сменный,
+      дефолт по замеру; STT не на GUI-потоке).
 
-- [~] **Reflexion-критик для Final Answer** (`React.md` 4.1): для Orchestrator это уже
-      сделано — `agents/critic.py` (3B-проверка структуры/формата) и `agents/verifier.py`
-      (код-проверка путей/символов/evidence) вызываются в `Orchestrator.run()`. Для
-      `AgentLoop` (обычные чат-ответы) — по-прежнему не подключено; **в Фазе 10.4** —
-      подключаем.
-- [~] **Structured trace агента** (`React.md` 8.1): в research-режиме есть
-      `last_research_summary` и `ChatResearchPassport` с прочитанными файлами, поисками,
-      гипотезами. Полноценного трейса (итерация → действие → длина observation →
-      длительность) с кнопкой «Показать трейс» — нет. **Закрывается в 9.5.3 («живой» UI)
-      и 2.5 (EventBus).**
-- [ ] **Метрики реестра** (`React.md` 8.2): `_stats` в `ToolRegistry` (calls/errors/by_tool)
-      в статус-бар — сколько ошибок tool-call за сессию. **Отображение — в 9.8.**
-- [ ] **Эпизодическая память** (`React.md` 7.2): `~/.ollidesk/memory.db` с рефлексиями,
-      подгрузка top-3 через существующий `VectorStore`.
-- [x] **Типизированное редактирование аргументов** (`React.md` 9.2): `ToolConfirmationDialog._edit_arguments`
-      открывает `QTableWidget` с колонками «Аргумент» (read-only) / «Значение» (editable) /
-      «Тип» (read-only, серый). `_coerce_value(raw, orig_type)` восстанавливает
-      int/float/bool/list/dict/None; при ошибке парсинга — оставляет строкой (никогда не
-      падает). Покрыто `tests/ui/test_tool_confirmation_coerce.py` (30+ кейсов).
-- [ ] **`model_digest` в `ModelInfo`** (`React.md` 8.3): инвалидировать `supports_tools`
-      при смене версии модели.
-- [ ] **Warning о `n_gpu_layers` в UI** (`React.md` 5.3): показывать итоговое число слоёв в
-      статус-строке при загрузке SLM. Сейчас `optimize()` пишет в лог, но в UI не выводится.
-      **Отображение — в 9.8.**
-- [x] **Multi-tool-call у SLM** (`React.md` 5.1): `LocalLLMClient._parse_tool_calls`
-      возвращает список из `extract_tool_calls` (JSON + function-call), в `chat()` все
-      вызовы уходят одним `ChatChunk(part=ToolCallPart(calls=[...]), event_type="tool_call")`.
-      `AgentLoop` через `pending_tool_calls.extend(part.calls)` выполняет все.
+### 5.4 Нормализация русского текста: конвейер и авто-совет — `[ ]`
 
-### 4.6.D — Удалить (проверить перед удалением)
+Принцип: нормализация — отдельный ОБРАТИМЫЙ шаг. Сырой текст не перезаписывается
+никогда; хранятся raw + normalized + diff, пользователь принимает или отклоняет.
 
-- [x] `RouterChatThread` (`React.md` 1.3, 6.3) — **уже удалён** вместе с
-      `OllamaChatThread`; в `ui/chat/threads.py` его нет. Задача закрыта.
-- [ ] `ui/dialogs/model_manager_dialog.py::PullThread` — дублирует `_DownloadThread`
-      из `slm_models_dialog.py`; объединить (см. 9.3.3).
-- [~] Закомментированные блоки в `core/search_cache.py`, `fs/vector_store.py`, `main.py` —
-      не восстанавливать, вычистить при рефакторинге. Часть закомментированных строк в
-      `main.py` осталась (например, в `_build_system_prompt`), плюс `_OllamaCheckThread`,
-      `_SLMLoadThread`, `_SLMDownloadThread` в `threads.py` с несколькими комментариями
-      «было / стало» — косметически почистить.
+- [ ] Слои (каждый — отдельный шаг конвейера, не один общий промпт):
+      -  пунктуация + регистр — отдельная модель (Silero `te_punctuation` ru /
+      `sbert_punc_case_ru`; torch уже есть) либо правила;
+      -  ITN: числительные прописью → цифры/даты/единицы (склонения!) — правила + словари;
+      -  дисфлюэнсии: «э-э», «ну», «как бы», повторы — безопасный список правилами;
+      -  терминология: «олли деск» → «OlliDesk» — глоссарий `.ollidesk/glossary.md`;
+      -  структура: абзацы по паузам segments, разбиение на предложения;
+      -  грамматика/согласование — только LLM, точечно.
+- [ ] Детерминированный профайлер сырого текста → АВТО-СОВЕТ конвейера.
+      Метрики: доля строчных, плотность точек/запятых, плотность filler-слов,
+      числительные прописью, длина, наличие пауз > 1.5 с в segments, транслит-термины.
+      По метрикам собирается УПОРЯДОЧЕННЫЙ список шагов и оценка стоимости
+      («правила, ~2 с» / «+LLM, ~N с»). LLM в конвейер не добавляется, если правила
+      закрывают проблему.
+- [ ] UI-совет сразу после STT: «Текст без пунктуации, 47 filler-слов. Предлагаю:
+      1) пунктуация+регистр 2) числа 3) filler 4) абзацы по паузам. LLM не нужен, ~2 с.»
+      → [Применить] [Настроить] [Пропустить]. Совет, не приказ; snooze/dismiss как в 4.10.
+- [ ] `normalize_transcript` — инструмент с capability `ui`, доступен во всех режимах;
+      детерминированные слои работают без LLM и без сети.
+- [ ] Глоссарий проекта `.ollidesk/glossary.md` (по образцу rules.md) инжектится
+      и в `stt.initial_prompt`, и в промпт нормализации.
+- [ ] Чанкинг по границам предложений (не рвать фразу), с перекрытием нормализованного
+      хвоста для консистентности терминологии и регистра.
+- [ ] `[зависимость 4.6.E]` Нормализация — rewrite: выход ≈ вход по длине. Нужен
+      `OpType.NORMALIZE` с reserve ≈ cap ≈ токены чанка + запас (температура ~0.2).
+      С текущим cap 1024 чанк на 3000 символов обрежется.
+- [ ] `check_transcript_fidelity(raw, normalized)` — детерминированная проверка:
+      отношение длин ~0.7–1.3, мультимножество чисел сохранено, термины глоссария на месте,
+      новых чисел нет. При нарушении — предупреждение и откат к raw. LLM не имеет права
+      менять цифры, имена и решения.
+- [ ] Идемпотентность: повторный прогон того же конвейера по уже нормализованному
+      тексту не должен менять результат (тест).
+- [ ] UI: предпросмотр diff raw↔normalized, «Принять» / «Оставить сырой»,
+      по образцу `DocumentPreviewDialog` и diff-карточек.
+      Тесты: `tests/fs/test_text_normalize_ru.py` (ITN склонений, filler, идемпотентность),
+      `tests/fs/test_transcript_profiler.py` (метрики → ожидаемый конвейер),
+      `tests/fs/test_transcript_fidelity.py` (подмена цифры/имени ловится).
+      При закрытии: AGENTS.md §4 (конвейер, профайлер), §12 (raw неизменяем,
+      fidelity-check обязателен, NORMALIZE в output-бюджете).
 
-### 4.6.E — Решения, которые нужно подтвердить
+### 5.5 Сохранение результатов: сырой и нормализованный вид — `[ ]`
 
-- [x] `agents/context_compactor.py`: **удалён** — писать заново.
-- [ ] Порядок: `React.md` предлагает «день 1 — temperature, compactor, лимит observation,
-      agent config». Порядок оставлен автором, реальный приоритет — сначала дедупликат (2.2),
-      лимит observation (2.3) и валидация аргументов (3.1): они дают эффект без изменения
-      архитектуры.
+- [ ] Сохранение — UI-ДЕЙСТВИЕ, а не инструмент: `write_file` имеет `modes=[AGENT]`,
+      и расширять его на CHAT ради расшифровки нельзя (сломает read-only инвариант Chat).
+      Кнопка «💾 Сохранить расшифровку…» в пузыре/карточке аудио, по образцу
+      `DocumentPreviewDialog` → «Прикрепить».
+- [ ] Выбор вида при сохранении: «Сырой», «Нормализованный», «Оба» (по умолчанию «Оба»,
+      если нормализация выполнена). Оба файла кладутся рядом с явными суффиксами.
+- [ ] Форматы: `.txt` (сырой), `.md` (нормализованный, с frontmatter), `.srt`/`.vtt`
+      (по segments), `.json` (полные метаданные для повторной обработки).
+- [ ] Frontmatter provenance: sha256 источника, имя файла, движок STT + модель, язык,
+      длительность, дата, `pipeline_id` + версия + шаги нормализации, ссылка на запись
+      в FileStore. Без provenance нельзя воспроизвести результат.
+- [ ] Куда: в проекте — `<проект>/.ollidesk/transcripts/` (или каталог на выбор);
+      в глобальном Chat (без проекта) — каталог данных. Выбор пути ВНЕ проекта — только
+      через явный `QFileDialog`, не через дыру `SandboxedPathResolver` при `root=None`.
+- [ ] Оба варианта регистрируются в FileStore (5.6) как `transcript_raw` /
+      `transcript_normalized` одного исходного sha — повторное открытие не требует
+      пере-распознавания.
+      Тесты: `tests/ui/test_save_transcript.py` (оба вида, суффиксы, provenance),
+      `tests/fs/test_transcript_export.py` (SRT/VTT из segments, тайминги не теряются).
 
----
+### 5.6 Единый кэш рабочих файлов (FileStore) — `[ ]`
 
-## Фаза 4.7 — Выбор бэкендов и локальных моделей (разбор `docs/AUDIT.md`)
+Проблема: кэш есть только у медиа (`fs/media_cache.py`, ключ sha256 → текст).
+Документы (`extract_document`) пересчитываются каждый раз; вложения живут в памяти
+сессии (`AttachedFileStore`) и теряются при переключении; файлы, СОЗДАННЫЕ OlliDesk
+(`write_file`/`apply_patch`), имеют снапшоты, но не имеют реестра артефактов.
+Цель: один content-addressed кэш для ВСЕХ файлов, с которыми ведётся работа —
+приложенных пользователем и созданных приложением.
 
-Идеи из аудита, сверенные с кодом и с железом (T1200 4 ГБ VRAM, i7-11800H 8C/16T,
-127 ГБ RAM, на диске Qwen2.5 1.5B / 3B / 7B + nomic-embed).
-
-**Актуализация:** двухмодельный пайплайн planner (GPU) + analyst (CPU) уже реализован
-через `agents/model_pool.py` + `agents/orchestrator.py` и поднимается из UI
-(`ChatPanel._ensure_orchestrator`). Стратегии выбора моделей **поглощены профилями
-(9.4)** — отдельные тумблеры не нужны. **В OlliDesk 2.0 модели переезжают в
-`slm_models.yaml` (9.3.3), а HF-поиск — в 9.3.1.**
-
-### 4.7.B — Замеры перед любыми решениями по моделям
-
-- [x] Прогнать 1.5B / 3B / 7B через `last_stats` и записать реальные `ttft_ms` и
-      `tokens_per_sec` до/после смены `n_threads`. **Реализован инструмент:**
-      `agents/benchmark.py` (`run_benchmark`, `BenchmarkPrompt`, `BenchmarkRow`,
-      `LoadTimeRow`, `save_csv`, `to_markdown`), `ui/dialogs/benchmark_dialog.py`,
-      `_BenchmarkThread` в `ui/chat/threads.py`, `View → Замер производительности…`.
-      Экспорт CSV (`bench.csv` + `bench_load.csv`) и Markdown (для
-      `docs/BENCHMARK.md`). Стандартные промпты short/medium/long + пользовательские.
-      Реальные цифры — за пользователем (нужен прогон на его железе).
-- [x] Проверить, сколько времени занимает **повторная** загрузка той же модели
-      (mmap + page cache при 102 ГБ свободной RAM). **Реализовано:** `_measure_slm_model`
-      в `agents/benchmark.py` загружает модель × repeats, каждый раз
-      `del client + gc.collect() + sleep(0.3)`, пишет `LoadTimeRow(attempt=N)`.
-      Отчёт различает первую и повторную загрузку в `to_markdown`/сводке. Реальные
-      цифры — за пользователем (T1200/i7-11800H: ожидаемо 3–10 с, а не 30–120).
-
-### 4.7.D — ModelPool, но аддитивно (не замена `ModelRouter`)
-
-- [x] `agents/model_pool.py` существует: `ModelPool`, `Role` (`PLANNER`, `ANALYST`,
-      `ANALYST_PRO`), `RoleSpec`, `add_role()`, `runtime_ctx()`, `pick_role()`, `aclose()`.
-      **Не заменяет** `ModelRouter`: `ModelRouter` остаётся основным путём для обычных
-      чат-запросов; `ModelPool` живёт только под `Orchestrator` и поднимается лениво.
-      `_ModelPoolLoadThread` (в `ui/chat/threads.py`) грузит роли последовательно с per-role
-      timeout 90 с.
-- [~] **Модель закрепляется за сессией.** `n_ctx` у моделей разный. Сейчас `planner_model_id`
-      и `analyst_model_id` хранятся в `SLMConfig` (глобально / per-project), а не per-session.
-      В рамках проекта пайплайн пересоздаётся при `reset_pipeline()`. Это близко к
-      «закреплению за проектом», но не за сессией.
-- [x] `max_loaded=2` фактически: `_ModelPoolLoadThread` грузит ровно 2 роли
-      (planner + analyst). `max_gpu_resident=1` тоже выполнено: planner жёстко на GPU
-      (`device="GPU"`), analyst — на CPU (`device="CPU"`), `optimize()` для analyst
-      принудительно обнуляет `n_gpu_layers`.
-- [x] `n_gpu_layers` пересчитывается per-модель через `agents/slm_optimizer.optimize()`
-      (VRAM-first с fallback VRAM+RAM; CPU-only cap 8192; отказ от частичного offload <50 %).
-
-### 4.7.E — Классификатор: отложить
-
-- [ ] Понаблюдать за реальным распределением задач (Фаза 4.7.B) **до** появления
-      классификатора. Псевдокод классификатора в аудите (§3.3) — это ~30 строк
-      регулярок и длин, а не нейросеть.
-- [~] Если понадобится: начать **только** с rule-based (`agents/task_classifier.py`),
-      без LLM-классификатора. Сейчас `ModelPool.pick_role(task, ...)` делает простейший
-      rule-based выбор: `task in {"classify","plan","critique","tool"}` → `PLANNER`,
-      `quality_mode and project_files > 500` → `ANALYST_PRO`, иначе `ANALYST`. Отдельного
-      `task_classifier.py` нет.
-- [ ] Уровни L4/L5 из матрицы аудита на этом железе нереалистичны: 14B/32B/72B
-      на диске нет, а 32B Q4 на CPU даёт 1–2 т/с = 4–8 минут на ответ. Матрицу
-      применить только к реально установленным моделям.
-
-### 4.7.F — Отклонено
-
-- [ ] **LoRA-адаптеры, Self-RAG, дообучение классификатора, Multi-Agent**
-      (Этапы 3–5 аудита): на ноутбуке без GPU для обучения это неделями работы
-      без измеримого результата. Feedback loop (👍/👎) — отдельная простая задача,
-      имеет смысл раньше всей этой группы.
-- [ ] **«Переключение за ~100 мс простой сменой указателя»** (Этап 1, п. 4 аудита) —
-      нереалистичная формулировка: смена указателя ничего не стоит, но модель
-      должна быть уже загружена. LRU решает именно эту задачу, просто выигрыш
-      равен разнице между загрузкой и обращением к прогретой модели, а не 100 мс.
+- [ ] `state/file_store.py` — SQLite-индекс + блобы на диске (знает только `core`):
+      `files(sha256 PK, source_path, origin, mime, size_bytes, created_at, last_used_at, pinned)`
+      `variants(id PK, sha256 FK, kind, pipeline_id, pipeline_version, content_path, meta_json, created_at)`
+      `origin`: `attached` | `created` | `imported`. `kind`: `raw_text`, `doc_text`, `ocr`,
+      `transcript_raw`, `transcript_normalized`, `srt`, `vtt`, `summary`.
+      Блобы: `~/.ollidesk/file_store/<sha[:2]>/<sha>.<ext>`.
+      API: `put_file`, `put_variant`, `get_variant`, `find_by_path`, `list_recent`,
+      `pin`, `forget`, `cleanup`, `export`.
+- [ ] `core/services/file_service.py` — слой композиции (как ToolService/ProjectService):
+      извлечение (`fs/*extractors`) → запись варианта (`state/file_store`). Так `fs` не
+      импортирует `state` (правило зависимостей AGENTS.md §3 сохраняется).
+- [ ] Ключ варианта нормализации ОБЯЗАН включать `pipeline_id` + `pipeline_version`
+      (+ хэш глоссария), иначе после правки глоссария будет отдан устаревший текст.
+- [ ] `fs/media_cache.py` становится тонкой обёрткой над FileStore (read-through),
+      старые JSON-записи `<kind>_<sha>.json` читаются и мигрируют при первом обращении.
+- [ ] Кэшировать извлечение документов: `extract_document` сейчас вызывается повторно
+      на каждый `@file` того же PDF. Ключ — sha файла + версия экстрактора + флаг OCR.
+- [ ] `AttachedFileStore.add/add_from_media` регистрирует файл в FileStore;
+      повторное прикрепление того же файла в ДРУГОЙ сессии берёт готовый вариант
+      (STT/OCR не перезапускается).
+- [ ] Созданные файлы: `write_file`/`apply_patch` регистрируют результат
+      (`origin=created`, путь + sha до/после), связь со `snapshot_id`. Это даёт историю
+      «что OlliDesk сделал» независимо от того, удалён ли файл из проекта.
+- [ ] UI «Кэш файлов» (View, по образцу `MemoryDialog`): список, превью, источник,
+      размер, дата, pin, удалить, экспорт. Пользователь видит, что хранится, и может
+      удалить любую запись или всё.
+- [ ] Приватность и retention: только локально; по умолчанию НЕ попадает в RAG-индекс;
+      retention (например 30 дней) + лимит объёма (например 5 ГБ) с LRU-вытеснением;
+      `pinned` не вытесняется; экспорт — с опцией redaction. Каталог исключён из
+      индексации и бэкапа проекта.
+      Тесты: `tests/state/test_file_store.py` (dedup по sha, ключ варианта с версией
+      конвейера, LRU/pin, миграция media_cache), `tests/core/test_file_service.py`,
+      `tests/tools/test_attached_files.py` (повторное прикрепление не перезапускает STT).
+      При закрытии: AGENTS.md §4 (`state/file_store`, `core/services/file_service`),
+      §12 (кэш локальный, в RAG не попадает, ключ варианта включает версию конвейера).
 
 ---
 
-## Фаза 4.8 — Событийная модель сообщений и агентный интерфейс (разбор `docs/UI.md`)
+## Фаза 7 — Plugin API
 
-`UI.md` — план переработки интерфейса и модели данных по мотивам лучших практик
-агентных сред. Большая часть фазы завершена: тип `ChatMessage`/`ChatChunk` переведён
-на `MessagePart` (read-only `content` для обратной совместимости), композитный пузырь
-сообщения, `run_shell_command`, метаданные `is_mutating`/`category` — всё в проде.
-Открыт только 4.8.E — низкоуровневые события реализованы, **стриминг SLM по
-токенам вынесен в 9.5.2 и уже сделан**. **В OlliDesk 2.0 EventBus (2.5) добавляет
-структурированные события поверх существующей модели.**
+**Сделано:** MCP-клиент (stdio, `core/mcp_client.py`), `MCPManager` в `tools/mcp_ops.py`,
+`MCPConfig` в `core/config.py`, `register_mcp_tools(registry)` → `ToolRegistry.register_spec`,
+capabilities MCP проходят через `effective_policy`, audit log, `EventBus.emit("mcp.*")`,
+индикатор MCP в `StatusDashboard`.
 
-### 4.8.E — AgentLoop и контекст
-
-- [x] **`AgentLoop` обрабатывает события, а не `current_text`**: dispatch по
-      `isinstance(part, ...)` в двух циклах (`_final_call_no_tools` и `run`) —
-      `ReasoningPart` → `on_thinking`, `TextPart` → `on_token`/`on_thought`,
-      `ToolCallPart` → `pending_tool_calls.extend(calls)`. [4.8.E] Добавлены
-      низкоуровневые event-callbacks: `on_text_delta` / `on_reasoning_delta` /
-      `on_stream_start` / `on_stream_end`; клиенты (`OllamaClient`,
-      `LocalLLMClient`) эмитят явный `event_type="start"` в начале стрима.
-      В `AgentChatThread` проброшены 4 новых сигнала (`text_delta`,
-      `reasoning_delta`, `stream_started`, `stream_finished`), в `ChatPanel`
-      подключены к `_on_stream_started_event` / `_on_stream_finished_event`
-      (обновляют tok/s в дашборде) и `logger.trace`. Высокоуровневые
-      `chunk_received`/`thinking_received` остаются источником для композитного
-      пузыря. **Стриминг SLM по токенам — сделан в 9.5.2.**
-- [x] **Базовый приоритет сжатия в компакторе истории** (модуль переписан в
-      Фазе 4 как `agents/history_compactor.py`): три ступени — reasoning → содержимое
-      старых tool-результатов → старейшие реплики целиком (вместе с tool-вызовами).
-      После каждой ступени досрочный выход, если влезли в бюджет. `messages_tokens`
-      теперь учитывает и `reasoning_content` (без этого ступень 1 никогда не сработала бы).
-- [x] **Первая ступень приоритета — `ReasoningPart`** (`_stub_old_reasoning`):
-      в старых (`index < len - keep_recent`) assistant-сообщениях `ReasoningPart`
-      заменяется на `ReasoningPart(text=REASONING_STUB)`, тип сохраняется
-      (важно для сериализации в `SessionStore`). `TextPart`/`ToolCallPart` в том же
-      сообщении не трогаются.
-- [x] **Стриминг SLM (`LocalLLMClient._generate`)**: отдаёт `ChatChunk(part=TextPart,
-      event_type="delta")` на каждый токен, `start`/`end` по границам, tool calls —
-      сразу при распознавании (после стрима текста). См. **9.5.2**.
-
----
-
-## Фаза 5 — Мультимодальность: backend (UI — в Фазе 9.7)
-
-**Только backend-экстракторы и модели.** Всё, что связано с отображением в UI (drag&drop,
-превью, кнопки), — в **9.7**.
-
-- [ ] Распознавание скриншотов (JPG, PNG, WebP, BMP): backend-обёртка над
-      `rapidocr-onnxruntime` (`fs/image_extractors.py::extract_image`).
-      Поле `ChatMessage.images` в модели уже есть — UI-часть в 9.7.
-- [ ] Vision-модели через Ollama (backend): `qwen2.5-vl:7b` / `llama3.2-vision:11b`
-      (GPU offload = 0, 4 ГБ VRAM не вмещают мультимодальный контекст).
-      Клиентская обёртка `agents/vision_client.py`; UI-вызов — 9.7.
-- [ ] Аудио (MP3, WAV, OGG, M4A, FLAC): backend `fs/audio_extractors.py::transcribe_audio`
-      через `faster-whisper` (строго CPU, `large-v3` / `whisper-large-v3-russian`),
-      конвертация в 16 кГц WAV через ffmpeg. UI (плеер, прогресс) — 9.7.
-- [ ] Видео (MP4, MKV, WebM, AVI): backend `fs/video_extractors.py::extract_transcript` —
-      извлечение звуковой дорожки ffmpeg → тот же `faster-whisper`. UI — 9.7.
-- [x] **Распознавание документов (PDF, DOCX, PPTX, XLSX, RTF)**:
-      `fs/document_extractors.py::extract_document` — извлечение
-      текста через `pdfplumber`/`pypdf`, `python-docx`, `python-pptx`, `openpyxl`,
-      `striprtf`; **отдельная коллекция `docs`** (см. `_DOC_LANGUAGES` в
-      `fs/vector_store.py`). UI-предпросмотр — 9.7.
-- [x] **OCR сканов PDF** (через `rapidocr-onnxruntime` + `pdf2image` + Poppler):
-      `fs/document_extractors.py::_ocr_pdf`, включается явно (`use_ocr=True`).
-      По умолчанию выключен (`AppConfig.document_ocr = False`).
-- [ ] База мультимедиа-экстрактов: `~/.ollidesk/media_cache/` с хэшем файла →
-      извлечённый текст, чтобы не дублировать обработку одних и тех же файлов.
-- [ ] PDF/DJVU: DJVU не реализован (нужен `djvulibre`); PDF — есть.
-
-> Генерация изображений (SD1.5 / SDXL / ComfyUI / Forge) — **вне объёма OlliDesk**:
-> отдельный движок и внешние окна. Приложение занимается только распознаванием
-> (OCR/Vision/STT), синтезом — нет.
-
----
-
-## Фаза 6 — UX: быстрые правки (схлопнута в Фазу 9)
-
-**Все пункты перенесены в Фазу 9** (9.1, 9.2, 9.5, 9.8). Раздел оставлен пустым,
-чтобы не ломать нумерацию фаз.
-
----
-
-## Фаза 7 — Расширяемость
-
-**В OlliDesk 2.0 порядок изменён:** сначала `ToolSpec` (2.6) и `Policy Engine` (2.7),
-потом Plugin API, **только потом** MCP.
-
-- [ ] **Plugin API** (после 2.6/2.7):
-  - `tools/plugins/*.py` + `plugin.toml` (name, version, api_version, tools, capabilities).
+- [ ] **Plugin API (после MCP)** — отдельная задача. Пока не начато:
+  - `tools/plugins/*.py` + `plugin.toml` (`name`, `version`, `api_version`, `tools`,
+    `capabilities`, `requires`, `uses`).
   - `Plugin.define({tools, commands, skills})` — декларативный контракт.
   - Изоляция ошибок (плагин не валит приложение).
   - `api_version` проверяется при загрузке; несовместимый — `warning`, не `crash`.
   - `capabilities` плагина проходят через `Policy Engine`.
-- [ ] **MCP** (после Plugin API) — клиент MCP-серверов (stdio), чтобы системные
-      промпты/инструменты приходили извне (`Roadmap.md`).
-- [ ] **Permissions Dashboard** (см. 9.10):
-  - по профилям и инструментам;
-  - capabilities;
-  - последние вызовы (audit log);
-  - «почему заблокировано».
-- [ ] Пользовательские команды (`~/.ollidesk/commands/*.md`) как расширение ролей и промптов.
-- [ ] **Внешние провайдеры LLM — не планируется.** `ModelConfig.provider` допускает
-      `openai`/`openai-compatible`, но клиента нет; архитектурно все модели локальные
-      (SLM или Ollama).
+  - `requires` — hard dependency, gate startup; `uses` — optional, не блокирует.
+  - `createKeyed` — per-session сторы.
+- [ ] **Пользовательские команды** (`~/.ollidesk/commands/*.md`) — расширение ролей и
+      промптов; отдельная задача (парсинг + инжект в системный промпт).
 
 ---
 
-## Фаза 8 — Релиз и качество
+## Фаза 8 — Релиз и качество — `[ ]` отложено целиком
 
-- [x] Единая версия из `pyproject.toml`, рабочий `bump-my-version` + `git-cliff`.
-- [ ] `CHANGELOG.md` генерируется и коммитится на каждый релиз.
-- [ ] CI: добавить `windows-latest` в матрицу (приложение Windows-only, `CREATE_NO_WINDOW`
-      и пути не проверяются на ubuntu).
-- [ ] Pre-commit или `make check` в локальном хуке — сейчас `.pre-commit-config.yaml` отсутствует.
-- [ ] Релизный пайплайн (GitHub Actions): сборка `OlliDesk.exe`, публикация в Releases.
-- [ ] Проверить `ollidesk.spec`: актуальные `hiddenimports`, размер, `llama_cpp` и `chromadb`.
-- [ ] README: синхронизировать с реальным состоянием (упоминает устаревшее `scripts/download_monaco.py`).
+- [ ] `[первым]` Починить существующую сборочную инфраструктуру (AGENTS.md §1–§2):
+      хвост `.github/workflows/ci.yml` повреждён (ветка mypy); `ci_25.10.2026.yml` —
+      устаревший дубль с блокирующим mypy (удалить или синхронизировать); `build.bat`
+      вызывает отсутствующий `scripts/download_monaco.py` (заменить на
+      `python -m ui.web_editor.download_monaco` + `download_mermaid`). Добавлять windows-job
+      и PyInstaller поверх сломанного пайплайна бессмысленно.
+- [ ] `CHANGELOG.md` генерируется и коммитится на каждый релиз
+      (`git cliff --tag v<version> -o CHANGELOG.md` → `git add` → `git commit`).
+      Сейчас `bump-my-version` генерирует файл, но не коммитит его.
+- [ ] **CI: `windows-latest`** в матрицу. Приложение Windows-only;
+      `CREATE_NO_WINDOW`, пути с `\`, `QWebEngineView` под Windows — на ubuntu не
+      проверяются. Минимум 3 job: `ubuntu-latest` (ruff/mypy/pytest базовый),
+      `windows-latest` (полный pytest), `windows-latest` + PyInstaller (smoke).
+- [ ] **Pre-commit** или `make check` в локальном хуке — `.pre-commit-config.yaml`
+      отсутствует. Добавить `ruff check --fix`, `ruff format`, `mypy`, `pytest -x`.
+- [ ] **Релизный пайплайн** (GitHub Actions): сборка `OlliDesk.exe` по тегу `v*`,
+      публикация в Releases, прикрепление `CHANGELOG.md`.
+- [ ] **Проверить `ollidesk.spec`** — актуальные `hiddenimports` для
+      `llama_cpp`/`chromadb`/`rapidocr`/`faster_whisper`/`playwright`; размер дистрибутива;
+      первый запуск на чистой Windows 10 без Python.
+- [ ] **README** синхронизировать: упоминает устаревшее `scripts/download_monaco.py`
+      (теперь `make download-monaco`), не упоминает `slm_models.yaml`, `apply_patch`,
+      `run_tests`, MCP, browser, `next_generation`.
 
 ---
 
-## Фаза 9 — UX/UI (единый дом)
+## Фаза 9 — UI-мелочи
 
-**Принципы фазы (новые, из болей пользователя):**
-- **UI «живой»**: пользователь видит все этапы обработки запроса (RAG-поиск, отправка в
-  LLM, TTFT, генерация токенов, tool calls, фазы research), а не только «🤔 Думает…».
-  Логи приложения — источник правды; UI обязан их зеркалить. **EventBus (2.5)** —
-  техническая основа.
-- **Чат — не «каша», а структура**: явные отступы, секции, визуальная иерархия.
-  Reasoning, текст ответа и tool-карточки — визуально разделены.
-- **Ничего не «прячется» фиксированной высотой**: reasoning/tool-результаты растут по
-  контенту или скроллятся внутри себя; внешний layout сдвигается автоматически.
-- **Стационарные вкладки — только для файлов**: чат не вкладка, а базовый экран;
-  вкладки появляются на файлах и исчезают, когда файлов нет.
-- **Модели и tier — не в коде**: отдельный `~/.ollidesk/slm_models.yaml`, редактируемый
-  руками и программой.
-- **Git — часть контекста**: агент знает ветку, hash, diff и умеет делать осмысленные
-  коммиты (с подтверждением).
+### 9.5.1 «Копировать» в код-блоке — `[ ]`
 
-### 9.0 Архив: что уже закрыто (не трогать)
+- [ ] **`ui/chat/message_item.py::_render_code_block`** — добавить мини-кнопку
+      «📋 Копировать» в правый верхний угол каждого `<div class="code-header">`. Сейчас
+      копируется всё сообщение (`_copy_to_clipboard`), не отдельный блок. Реализация:
+      `QTextBrowser` — НЕ `QWebEngineView`, JavaScript в нём не выполняется. Кнопка делается
+      ссылкой `<a href="copy://<block_id>">` + обработчик `anchorClicked` в `TextWidget` →
+      Python-слот `copy_code_block(block_id)`; `setOpenLinks(False)`, чтобы ссылка не ушла
+      в браузер. Текст блоков хранить в реестре виджета (`block_id → code`), не парсить HTML.
 
-См. текущие 9.1–9.11 в плане: дизайн-система с токенами, композитный пузырь
-(`ReasoningWidget` + `TextWidget` + `ToolCallCard`), SLM-стриминг по токенам,
-`ChatThoughtStream` в Agent/Plan, `AutoScrollArea` с кнопкой «▼ Вниз», diff-карточка
-`write_file` (📂/🔍/↩), автодополнение `@`-тегов, экспорт чата (MD/HTML), менеджер
-сессий с preview и «Создать проект из сессии», палитра команд `Ctrl+Shift+P`,
-виртуализация длинных чатов, `StatusDashboard` (backend/pipeline/tok/s/RAG/tools),
-diff в редакторе `Ctrl+D`, замеры производительности. Все пункты переносятся в архив
-без изменения статусов.
+### 9.5.4 Счётчик на кнопке «▼ Вниз» — `[ ]`
 
-### 9.1 Стационарные вкладки и навигация
+- [ ] **`ui/widgets/auto_scroll.py`** — показывать количество новых сообщений на кнопке
+      (`▼ Вниз (3)`) вместо простого `▼ Вниз`. Счётчик инкрементится, пока пользователь
+      вверху и `_stick_to_bottom=False`; сбрасывается при `scroll_to_bottom_force()`.
+      Реализация: сигнал `new_content_below(int)` из `ChatPanel._add_message` → слот
+      `AutoScrollArea.bump_new_count()`.
 
-**Боль:** «Нужно намертво прикрепить чат и убрать крестик… В идеале вообще не показывать
-чат как вкладку… у каждого файла на вкладке будет крестик, и когда последний закроется —
-структура вкладок должна скрыться».
+### 9.7 Аудио-плеер в пузыре — `[ ]`
 
-- [ ] **Чат — не вкладка, а базовый экран.** Перестроить `MainWindow._create_center_panel`:
-      корневой `QStackedWidget` или композиция «базовый виджет + опциональный `QTabWidget`».
-  - Состояние «нет открытых файлов»: виден только `ChatPanel` (без `QTabWidget`).
-  - Состояние «≥1 файл открыт»: сверху — `QTabBar` с файлами, под ней — `EditorWidget`;
-    чат переключается горячей клавишей / кнопкой «💬».
-  - Убрать вкладку «💬 Чат» из `QTabWidget` совсем. Убрать крестик у чата
-    (`_close_tab` больше не нужен как «защита индекса 0» — его нет).
-- [ ] **`QTabBar` только для файлов.** Каждая вкладка закрывается крестиком
-      (`QTabBar.setTabsClosable(True)`), `Ctrl+W`/`Ctrl+Shift+W` (уже реализованы в
-      `EditorWidget` контекстном меню).
-- [ ] **Авто-скрытие `QTabWidget`.** Когда `tab_count() == 0` — `QTabWidget.setVisible(False)`
-      (или `QStackedWidget.setCurrentWidget(chat)`). Когда открывается файл
-      (`EditorWidget.open_file`) — `setVisible(True)` и фокус на редактор.
-- [ ] **«💬 Чат» как кнопка-переключатель.** Отдельная кнопка (в тулбаре над вкладками
-      или в верхней панели ChatPanel) для возврата к чату из редактора. `Ctrl+Shift+C` уже есть.
-- [ ] **`EditorWidget.tab_count()` сигнал** `tabs_changed(int)` — чтобы `MainWindow` знал,
-      когда скрывать/показывать `QTabWidget`. Сейчас `tab_count()` — метод, а не сигнал.
-- [ ] **F4 работает независимо** от видимости `QTabWidget`: F4 управляет левой панелью
-      (структура проекта), а не вкладками. Проверить, что не конфликтует.
+- [ ] **`ui/chat/message_item.py`** — если `AttachedFile.kind == "audio"`, показывать
+      мини-плеер (`QMediaPlayer` + `QAudioOutput` + play/pause + ползунок). Сейчас
+      аудио прикрепляется, но в пузыре только текст расшифровки. На T1200 `QMediaPlayer`
+      работает (Windows Media Foundation); без ffmpeg плеер не заработает — предупреждение.
 
-**Затрагивает:** `ui/main_window.py::_create_center_panel`, `_close_tab`, `_show_chat_tab`,
-`_show_editor_tab`; `ui/web_editor/editor_widget.py` (новый сигнал `tabs_changed`);
-`ui/chat/panel.py` (кнопка «вернуться к чату»).
-
-### 9.2 Структура проекта: автопоказ и F4
-
-**Боль:** «Если через файл меню открывается проект, то автоматически должна отображаться
-его структура, которую потом можно скрыть по F4».
-
-- [ ] **При открытии проекта через `File → Открыть проект`** (`_do_open_project`) —
-      `left_panel.setVisible(True)` и `config.show_project_tree = True`. Сейчас
-      `_do_open_project` восстанавливает `show_project_tree` из конфига (по умолчанию
-      `False`), из-за чего первое открытие показывает скрытую панель.
-- [ ] **При открытии через `@dir`** (`_on_directory_attach_requested`) — аналогично:
-      показать структуру (пользователь только что «прикрепил» каталог — логично
-      увидеть его содержимое).
-- [ ] **`File → Открыть недавний`** — то же поведение.
-- [ ] **F4** (уже работает) — скрывает/показывает; состояние персистится в
-      `config.show_project_tree`. Проверить синхронизацию с кнопкой «📁» в ChatPanel
-      (сейчас синхронизируется через `_toggle_project_structure` — оставить).
-- [ ] **Отдельный «режим открытия»:** если пользователь открывает проект впервые —
-      структура видна; если это просто переключение между проектами и пользователь
-      ранее скрыл панель — уважать `config.show_project_tree`. Логика:
-      `show_on_first_open = not config.recent_projects or project_path not in config.recent_projects`.
-
-**Затрагивает:** `ui/main_window.py::_do_open_project`, `_on_directory_attach_requested`,
-`_on_project_tree_toggled`.
-
-### 9.3 Модели: поиск на HF, отдельный конфиг, подсветка coder
-
-#### 9.3.1 Поиск моделей на HuggingFace
-
-**Боль:** «Возможность поиска моделей на huggingface. Ввожу фрагменты названия → поиск →
-список → клик → подробное описание → кнопка скачать».
-
-- [ ] **Вкладка «Поиск HF»** в `SLMModelsDialog` (или отдельный `HFDialog`):
-  - `QLineEdit` (поисковый запрос) + `QPushButton("Искать")` + `QComboBox` фильтра
-    (`gguf` / `chat` / `coder` / `reasoning`).
-  - `QListWidget` результатов (id, downloads, likes, размер первого `.gguf`).
-  - `QTextBrowser` — карточка модели (описание из `cardData`, теги, лицензия, ссылка на HF).
-  - `QPushButton("Скачать")` — вызывает `download_model(repo_id, filename)`
-    (уже есть в `agents/download_slm.py`).
-- [ ] **Бэкенд:** `HfApi.list_models(search=query, filter="gguf", sort="downloads",
-      direction=-1, limit=50)`; `HfApi.model_info(repo_id, cardData=True)` для описания;
-      `HfApi.list_repo_files(repo_id)` для списка `.gguf`-файлов. Тонкая обёртка —
-      `agents/hf_search.py`.
-- [ ] **Оффлайн-режим:** при недоступности HF — сообщение в `status_label` и fallback
-      на локальный список; не падать.
-- [ ] **Интеграция с `download_slm`:** после скачивания — добавить запись в
-      `slm_models.yaml` (см. 9.3.3) и обновить `_populate` в диалоге.
-
-**Затрагивает:** `ui/dialogs/slm_models_dialog.py` (новая вкладка), новый
-`agents/hf_search.py`, `agents/download_slm.py` (без изменений).
-
-#### 9.3.2 Подсветка coder-моделей в режиме разработки
-
-**Боль:** «Если я в режиме разработки, при выборе моделей должны подсвечиваться другим
-цветом или жирным coder-модели для разработки».
-
-- [ ] **`SLMModelInfo.tags: list[str]`** — добавить поле (например, `["coder"]`,
-      `["reasoning"]`, `["chat"]`, `["embed"]`). Заполняется в `slm_models.yaml`
-      вручную или из HF-карточки (`cardData.tags`).
-- [ ] **`PipelineSelectors.refresh_models`:** если `self._profile.id == "development"` —
-      для моделей с `"coder" in tags` применять `QFont.setBold(True)` и цвет
-      (например, `#d4a373`) через `setItemData(Qt.FontRole, ...)` /
-      `setItemData(Qt.ForegroundRole, ...)`.
-- [ ] **В `ProfilesSelector`** — то же правило: в профиле «Разработка» показывать
-      coder-модели с префиксом `⚡` или `★`.
-- [ ] **`ProfileConfig.recommended_model`** — уже есть; добавить
-      `ProfileConfig.coder_models: list[str]` (id) для явной рекомендации.
-
-**Затрагивает:** `core/config.py::SLMModelInfo`, `core/profiles.py::ProfileConfig`,
-`ui/widgets/pipeline_selectors.py`, `ui/widgets/profiles_selector.py`.
-
-#### 9.3.3 Модели и tier — в отдельный файл конфигурации
-
-**Боль:** «Не хранить жёстко модели и tier в коде, а создать файл конфигурации… хранить
-рядом с файлом конфигурации приложения, потому что сам config.yaml стал не читаем».
-
-- [ ] **`~/.ollidesk/slm_models.yaml`** — новый файл, список `SLMModelInfo` в YAML.
-  - Схема: `id`, `repo`, `file`, `display_name`, `size_mb`, `kind` (`chat`/`embed`),
-    `n_ctx`, `tier`, `tags`, `description`, `recommended_profile` (опционально).
-  - **Миграция при первом запуске:** если файла нет — записать из `_DEFAULT_SLM_MODELS`
-    (в `core.config` оставить только как fallback для миграции; затем удалить или
-    пометить deprecated).
-  - **Чтение:** `load_config()` подхватывает `slm_models.yaml` в
-    `SLMConfig.available_models`; при отсутствии — fallback на `_DEFAULT_SLM_MODELS`
-    + предупреждение в лог.
-  - **Запись:** `SLMModelsDialog` (добавление/удаление/редактирование),
-    `_add_custom_model`, `_on_download_finished` — пишут в `slm_models.yaml` через
-    `save_slm_models()`.
-- [ ] **`config.yaml` похудеет**: `slm.available_models` больше не хранится там
-      (только в `slm_models.yaml`); `slm.selected_model`, `planner_model_id`,
-      `analyst_model_id` остаются в `config.yaml` (это выбор пользователя, не каталог).
-- [ ] **`schema_version` в `slm_models.yaml`** — для будущих миграций.
-- [ ] **Редактор в UI:** `SLMModelsDialog` получает режим «Редактировать YAML»
-      (открыть в `EditorWidget` или `QPlainTextEdit`); после сохранения — валидация
-      через `SLMModelInfo(**data)`.
-- [ ] **Объединить `PullThread` и `_DownloadThread`** (см. 2.3): обе загрузки —
-      через единый `_DownloadThread` + запись в `slm_models.yaml`.
-
-**Затрагивает:** `core/config.py` (`SLMConfig`, `_DEFAULT_SLM_MODELS` → миграция),
-новый `core/slm_models_io.py` (load/save/validate), `ui/dialogs/slm_models_dialog.py`,
-`core/config.py::ConfigLoader.save_config` (не пишет `available_models`).
-
-### 9.4 Git-интеграция в режиме разработки
-
-**Боль:** «В режиме разработки программа могла читать git diff и понимать изменения в
-ветках и хранить в профиле проекта состояние или хэш на какой ветке сейчас контекст.
-Агент должен уметь делать точечные изменения в коде проекта и делать осмысленные коммиты,
-если это явно не запрещено».
-
-- [ ] **`tools/git_ops.py`:**
-  - `get_current_branch(repo_path) -> str`
-  - `get_branch_hash(repo_path) -> str` (`rev-parse HEAD`)
-  - `get_uncommitted_diff(repo_path) -> str` (`git diff` + `git diff --cached`)
-  - `get_branch_diff(repo_path, base, target) -> str` (`git diff base..target`)
-  - `get_recent_commits(repo_path, limit=10) -> list[dict]`
-  - `commit(repo_path, message, files=None) -> str` (агентский коммит; `git add` + `git commit`).
-- [ ] **`state/project_settings.py`:** новые поля `git_branch: str`, `git_hash: str`,
-      `git_last_sync: str` (ISO). Сохраняются при `_save_project_settings` (уже есть)
-      и обновляются при открытии проекта / перед каждым запросом агента.
-- [ ] **`AgentContext.git_context: str`** — блок вида:
-      ```
-      Ветка: feature/x (hash abc1234)
-      Последние коммиты: …
-      Незакоммиченные изменения (diff --stat):
-        src/foo.py | 12 +++++---
-      ```
-      Добавляется в системный промпт в режиме `development` (в `_build_system_prompt` /
-      `_TOOL_USE_INSTRUCTION`).
-- [ ] **Новый инструмент `git_commit`** (ASK_FIRST, AGENT mode, capability `git`):
-  - Аргументы: `message: str`, `files: list[str] | None` (по умолчанию — все изменённые).
-  - Возвращает `dict{_llm_text, commit_hash, branch, files_committed}`.
-  - В `ProfileConfig.tool_policies` для `development` — `git_commit: "ask_first"`;
-    в `research`/`learning` — `excluded`.
-- [ ] **Запрет по умолчанию:** если в `ProfileConfig` не задан `git_commit`, —
-      `excluded` (агент не коммитит без явного разрешения). В `development` — `ask_first`.
-- [ ] **Точечные изменения:** уже есть `write_file` + diff-карточка (9.5.3). Добавить
-      в промпт агента явное правило: «При правке — читай diff перед коммитом; коммить
-      только свои изменения, не `git add -A` без явного запроса».
-- [ ] **`ProjectSettings.git_branch/hash`** — показывать в `StatusDashboard` (отдельный
-      индикатор «🌿 branch@hash», см. 9.8).
-
-**Затрагивает:** `tools/git_ops.py`, `tools/git_ops_tool.py` (новый инструмент),
-`state/project_settings.py`, `agents/agent_loop.py` (`git_context` в промпт),
-`core/profiles.py` (`git_commit` policy), `ui/widgets/status_dashboard.py`,
-`tools/registry.py::ALL_TOOLS`.
-
-### 9.5 Чат: редизайн и «живой» UI
-
-**Боль 1:** «Сам чат, отступы, фон, кнопки, облака — всё убогое и больше похоже на кашу».
-
-**Боль 2:** «Если открыть кнопку рассуждения — его высота фиксирована, новый текст скрывает,
-нужно пролистывать самому. Должно всё сдвигаться само, быть понятно и интерактивно.
-Требует полного переосмысления».
-
-**Боль 3:** «Логи намного информативнее UI. Много скрыто, пользователь не понимает,
-почему программа не отвечает. UI должен быть "живым"».
-
-#### 9.5.1 Визуальный редизайн пузыря
-
-- [ ] **Пересмотр `ChatMessageItem._build_ui`:**
-  - Единый spacing-токен (`SPACE.md` = 8 px) между секциями (reasoning / text / tool cards).
-  - Внутренние отступы пузыря — 12 px (сейчас `padding: 6px 12px` — тесно).
-  - Разделители: тонкая линия `border-top: 1px solid border` между reasoning и text.
-  - Заголовок «Ассистент» — вынести в отдельную строку с иконкой и временем (опционально),
-    не сливать с текстом.
-  - Для user-пузыря — выравнивание вправо, `max-width: 80%`, фон `surface_alt`,
-    скругление `RADIUS.lg`.
-  - Убрать `QFrame#_bubble` со `background: transparent` у assistant — сделать лёгкий фон
-    `surface` с `border-radius`, чтобы пузырь читался.
-- [ ] **Единый стиль кнопок в чате** (Copy, «Показать полностью», «Открыть», «Откатить»,
-      «Показать diff»): один `QSS`-класс, один размер, один hover. Сейчас у каждой кнопки
-      свой inline-стиль.
-- [ ] **Tool-карточки — компактнее:** заголовок в одну строку (icon + `name(args)` + статус),
-      preview в 2 строки, кнопки — только при hover или после раскрытия.
-- [ ] **Тёмная/светлая тема для чата:** проверить, что `TextWidget` (markdown) и
-      `ToolCallCard` не «слепнут» при светлой теме. Сейчас `TextWidget` авто-детектит
-      по палитре, но `ToolCallCard` — нет (`background: rgba(120,120,140,0.06)` —
-      невидимо на белом).
-- [ ] **Код-блоки** — кнопка «Копировать» в правом верхнем углу (сейчас только общий
-      Copy сообщения).
-- [ ] **Длинные пути в tool-карточках** — обрезка с `…`, полный путь в tooltip.
-
-#### 9.5.2 Reasoning-виджет: авто-высота и авто-скролл
-
-- [x] **`ReasoningWidget`:** убрать `setFixedHeight(h)` в `_refresh_browser`. Высота
-      должна расти по контенту (как `TextWidget._adjust_height`), но с **максимумом**
-      (например, 40 % высоты чата) и **внутренним авто-скроллом** к последнему токену.
-      Сделано в **0.1.3**.
-- [x] **Авто-скролл внутри `ReasoningWidget`:** при `append_text` —
-      `self._browser.verticalScrollBar().setValue(maximum())`, чтобы новые токены были
-      видны без ручного скролла. Внешний чат при этом тоже сдвигается (AutoScrollArea).
-      Сделано в **0.1.3**.
-- [~] **Сворачивание по умолчанию:** в research/agent — свёрнут, в чате — развёрнут
-      (по `_show_reasoning`). Поведение уже есть, но высота ломает UX. Осталось
-      протестировать после 0.1.3.
-- [x] **Плавное появление:** `QPropertyAnimation` на `maximumHeight` при разворачивании/
-      сворачивании (0 → auto), 150 мс. Сделано в **0.1.3**.
-
-#### 9.5.3 «Живой» UI: события из логов в интерфейсе
-
-- [x] **`core/event_bus.py::EventBus`** — синглтон `QObject` с сигналом
-      `event_emitted(str, dict)`. См. **2.5**.
-- [x] **`core/logger.py`:** loguru-sink для `level >= INFO` → EventBus. См. **2.5**.
-- [ ] **`ui/widgets/live_events.py::LiveEventsPanel`:**
-  - `QPlainTextEdit` (read-only) или `QTextBrowser` с цветными строками по уровню.
-  - Встроен в `ChatPanel` под `status_label` (сворачиваемый, высота 120 px, авто-скролл).
-  - Или отдельная вкладка «📡 События» (если чат не вкладка — см. 9.1, то лучше панель).
-  - Кнопка «Очистить», чекбокс «Только важное» (фильтр по `level >= WARNING` +
-    структурированные события).
-- [ ] **Индикатор «программа работает»:** в `StatusDashboard` — анимированная точка
-      (пульсация `QTimer` 500 мс) пока `_generating = True`; тултип — последнее событие
-      из `EventBus`. Решает боль «не понимаю, почему не отвечает».
-- [ ] **Прогресс по этапам** вместо «🤔 Думает…»: `status_label` показывает этап
-      (`🔍 Поиск по коду → 📖 Чтение 3 файлов → 🧠 Генерация (TTFT 1.2 с) → ✍️ 42 tok/s`).
-      Источник — `EventBus`.
-- [ ] **`ChatThoughtStream`** — уже реализует часть этого для research/agent; расширить
-      на все режимы (в Chat — плоский `LiveEventsPanel`, в Agent/Plan —
-      `ChatThoughtStream` + `LiveEventsPanel` для системных событий).
-
-**Затрагивает:** новый `core/event_bus.py`, `core/logger.py`, новый
-`ui/widgets/live_events.py`, `ui/chat/panel.py` (встроить панель, подписаться),
-`ui/widgets/status_dashboard.py` (пульсация + tooltip), `agents/orchestrator.py`
-(уже эмитит — пробросить в `EventBus`), `fs/vector_store.py` (`rag.search.*`),
-`agents/agent_loop.py` (`tool.*`, `llm.*`).
-
-#### 9.5.4 Прочие UX-фиксы чата
-
-- [ ] **Кнопка «Стоп»** — заметнее (красный фон уже есть в `_STOP_BUTTON_BG`);
-      добавить пульсацию при `streaming`.
-- [ ] **Индикатор «прокручено вверх»** — `AutoScrollArea` уже показывает «▼ Вниз»;
-      добавить счётчик новых сообщений на кнопке (`▼ Вниз (3)`).
-- [ ] **Markdown-таблицы в чате** — проверить на светлой теме (сейчас
-      `_render_table(dark=...)` — ок, но `TextWidget` авто-детект может ошибаться при
-      смене темы на лету; подписаться на `theme_changed`).
-
-### 9.6 История и восстановление сессий
-
-**Боль:** «Проблема с восстановлением истории. Сейчас не отображается то, что было
-сформировано при прошлом запросе. Сам запрос сохраняется, а вот история — нет».
-
-- [x] **Диагностика:** `_on_agent_finish` (`ui/chat/panel.py`) и `_send_finished`
-      создают `ChatMessage(role="assistant", content=result)` — только `TextPart`.
-      Reasoning и tool_calls, накопленные в виджете, теряются. В research-режиме
-      `_on_agent_finish` вообще не сохраняет финальный ответ (только паспорт).
-- [x] **Фикс 1 — аккумулировать parts при стриминге** (0.1.3):
-  - В `ChatPanel.__init__` — `self._current_assistant_parts: list[MessagePart] = []`.
-  - В `_on_chunk` — `TextPart` (аккумулируется строкой, `TextPart` создаётся один раз в конце).
-  - В `_on_thinking` — `ReasoningPart`.
-  - В `_on_tool_started` — `ToolCallPart(calls=[ToolCall(...)])` или `ToolResultPart`
-    после `_on_tool_executed`.
-  - В `_on_agent_finish` — `ChatMessage(role="assistant",
-    parts=self._current_assistant_parts)`; сохранить в `session_store` и `self._messages`.
-- [x] **Фикс 2 — research-режим:** в `_on_agent_finish` (research-ветка) — сохранить
-      `summary["final_answer"]` как `TextPart` в `ChatMessage` и записать в сессию.
-      Плюс сохранить `hypotheses` как структурированный блок (опционально — `TextPart`
-      с markdown-таблицей).
-- [x] **Фикс 3 — `load_history`:** убедиться, что `session_store.get_history`
-      восстанавливает `parts_json` (уже реализовано в
-      `state/session_store.py::_parse_parts`); проверить, что
-      `ChatMessage(parts=parts, tool_call_id=..., name=...)` корректно рендерится в
-      `ChatMessageItem` при `load_history`.
-- [x] **Фикс 4 — `_send_finished`** (старый путь, если ещё используется): та же логика
-      аккумуляции parts.
-- [x] **Тест:** `tests/ui/test_history_restore.py` — создать сессию, эмулировать
-      стриминг (text + reasoning + tool_call), вызвать `_on_agent_finish`, перезагрузить
-      через `get_history`, проверить, что все parts на месте.
-
-**Затрагивает:** `ui/chat/panel.py` (`_on_chunk`, `_on_thinking`, `_on_tool_started`,
-`_on_tool_executed`, `_on_agent_finish`, `_send_finished`, `load_history`),
-`state/session_store.py` (уже готов).
-
-### 9.7 Мультимодальность в UI (backend — в Фазе 5)
-
-- [ ] **Drag&drop в поле ввода** (`ChatPanel.input_edit`): файлы (изображения, PDF,
-      аудио) → `_attach_file` / `_attach_document`.
-- [ ] **Кнопка «📎 Скрепка»** рядом с полем ввода: `QFileDialog` с фильтром по
-      поддерживаемым типам.
-- [ ] **Превью изображений** в пузыре user-сообщения (если `ChatMessage.images` не пуст) —
-      миниатюра + клик для полного размера.
-- [ ] **Индикатор распознавания** (OCR/STT): прогресс-бар в `DocumentPreviewDialog`
-      для длинных PDF/аудио.
-- [ ] **Аудио-плеер** в пузыре (если прикреплено аудио) — `QMediaPlayer` +
-      кнопка play/pause.
-- [ ] **Мультимедиа-кэш** — `~/.ollidesk/media_cache/` с хэшем файла → извлечённый
-      текст; при повторном прикреплении — не пересчитывать.
-
-Backend-часть (экстракторы, OCR, STT, vision) — остаётся в **Фазе 5**, только
-вызовы из UI здесь.
-
-### 9.8 Темы, прогресс, остальное (бывшие пункты 9.1/9.7 + UX из других фаз)
+### 9.8 Темы, прогресс, сплит — `[~]`
 
 - [ ] **Цвет title bar в тёмной теме (Windows)** — `DwmSetWindowAttribute(
-      DWMWA_USE_IMMERSIVE_DARK_MODE)` (предпочтительно) либо frameless + собственный
-      title bar.
-- [ ] **Авто-детект темы ОС** + ручное переключение в настройках.
-- [ ] **Прогресс индексации:** ETA (по средней скорости), очередь файлов (список в
-      tooltip), кнопка «Отменить» (сейчас только «Переиндексировать» = запуск заново).
-- [ ] **Сплит «чат + редактор»** — если после 9.1 чат не вкладка, то возможен
-      `QSplitter` «чат слева / редактор справа» (отложено, но в 9.1 архитектура
-      `QStackedWidget` + `QTabWidget` это позволяет).
-- [ ] **Метрики инструментов в статус-бар** (из 4.6): `_stats` в `ToolRegistry`
-      (calls/errors/by_tool) → tooltip к `tools` в `StatusDashboard`.
-- [ ] **Warning о `n_gpu_layers` в UI** (из 4.6): в `StatusDashboard` при загрузке SLM —
-      tooltip с `n_ctx`, `n_gpu_layers`, `vram_used_mb`, `ram_used_mb`, `kv_cache_type`
-      (из `OptimizedParams`).
-- [ ] **Индикатор git-ветки** в `StatusDashboard` (из 9.4): `🌿 feature/x@abc1234`.
-- [ ] **Кэш web-поиска** (из бэклога): namespace `rag` в `SearchCache` — чтобы
-      RAG-ответы кэшировались.
-
-### 9.9 Порядок работ в Фазе 9 (новый)
-
-Приоритет — по боли пользователя:
-
-1. **0.1.3 История + 0.1.4 Reasoning** (bug, ломает доверие и UX) — 1–2 дня.
-2. **9.1 Стационарные вкладки** (архитектурная правка, разблокирует 9.5.3) — 2–3 дня.
-3. **2.5 EventBus + 9.5.3 Живой UI** (`LiveEventsPanel`, пульсация, статусы по этапам) — 3–5 дней.
-4. **9.5.1 Визуальный редизайн пузыря** — 3–5 дней.
-5. **9.3 Модели** (поиск HF + `slm_models.yaml` + подсветка coder) — 5–7 дней.
-6. **9.4 Git-интеграция** (`git_context` + `git_commit` + `ProjectSettings`) — 3–5 дней.
-7. **9.2 Автопоказ структуры** — 1 день.
-8. **9.7 Мультимодальность в UI** — 3–5 дней (после backend Фазы 5).
-9. **9.8 Остальное** — по мере.
-
-**Критерий готовности фазы:** пользователь открывает проект → видит структуру; задаёт
-вопрос → видит все этапы (RAG → LLM → TTFT → токены → tool calls) в живой панели;
-reasoning растёт сам; после перезагрузки история (включая reasoning и tool calls) на
-месте; модели ищутся на HF и лежат в `slm_models.yaml`; в режиме разработки coder-модели
-подсвечены; агент знает ветку/hash и умеет коммитить (с подтверждением).
+      DWMWA_USE_IMMERSIVE_DARK_MODE)`. Реализация: `ctypes.windll.dwmapi` +
+      `QWindow.winId()` после `show()`. При отсутствии `dwmapi` (Linux/macOS) —
+      gracefully skip.
+- [ ] **Авто-детект темы ОС** — `QGuiApplication.styleHints().colorScheme()` (Qt 6.5+,
+      PySide6 6.7+ уже есть). При первом запуске, если `config.theme` — дефолт `"light"`,
+      подставить `"dark"`, если ОС в тёмной теме. Ручное переключение — приоритетнее.
+- [ ] **Сплит «чат + редактор»** — после 9.1 архитектура `QStackedWidget` + `EditorWidget.tab_bar`
+      (`QTabBar`; `QTabWidget` в проекте нет) это позволяет: переключать страницу
+      `QStackedWidget` на `QSplitter(ChatPanel, EditorWidget)`,
+      когда открыты файлы; кнопка «💬» в тулбаре EditorWidget сворачивает сплит обратно
+      в чат. Отложено (большой UX-риск).
 
 ---
 
-## Фаза 10 — Кодирование и проверяемые инструменты (OlliDesk 2.0)
+## Фаза 11 — Интеллект, Достоверность и Ресурсы (Cognitive Layer)
 
-**Цель:** «максимально научилось кодировать» = лучше контекст + лучше проверка + лучше
-цикл. Всё, что ниже, опирается на `ToolSpec` (2.6), `Policy Engine` (2.7), `EventBus` (2.5)
-и `AsyncResource` (2.9).
+### 11.1 Эпистемическая честность (Grounding & Honesty) — `[ ]`
+- [ ] **Active Retrieval**: В `AgentLoop._verify_and_maybe_regen` добавить логику: если
+      `verify()` находит `unsupported_claims`, не просто регенерировать, а вызвать
+      `search_codebase` или `read_file` по ключевым словам из claim, добавить контекст
+      в промпт и только потом регенерировать.
+- [ ] **Interactive Clarification (Clarify-Before-Run)**: Если запрос неоднозначен
+      (например, «расскажи принципы работы»), Planner (3B) должен сгенерировать один
+      уточняющий вопрос в UI (например: «Вам важнее архитектура слоев или поток данных?»)
+      до запуска тяжелого 540-секундного пайплайна. Это сэкономит ресурсы и повысит точность.
+- [ ] **Confidence Prompting**: В системный промпт добавить инструкцию: "Если ты не уверен
+      в ответе и не можешь подтвердить его фактами из контекста, начни ответ с фразы
+      'Я не уверен, но...'. Никогда не выдумывай имена файлов или функций".
+- [ ] **UI-индикатор достоверности**: Если ответ содержит теги `⚠️ не подтверждено`,
+      подсвечивать пузырь чата желтым или добавлять иконку "Требует проверки".
 
-### 10.1 `apply_patch` вместо полного `write_file`
+### 11.2 Динамический Resource Governor & Timeout — `[ ]`
 
-- [ ] **`tools/file_ops.py::apply_patch`** — новый инструмент (capability `fs.write`,
-      `is_mutating=True`, `ask_first`):
-  - Принимает unified diff (или JSON-патч).
-  - Проверяет контекст (hunk context must match).
-  - При ошибке — не пишет, возвращает `ToolResult(is_error=True,
-    error_category=DIFFERENT_PATH, content="Контекст не совпал: …")`.
-  - При успехе — пишет и возвращает `dict{_llm_text, diff, lines_added,
-    lines_removed, written_content, original_content, is_new_file, syntax_error}` —
-    та же структура, что `write_file` (переиспользовать `ToolCallCard._render_diff_mode`).
-  - `write_file` остаётся для новых файлов и перезаписи целиком; для правок агент
-    предпочитает `apply_patch`.
-- [ ] **Промпт-правило:** в `_TOOL_USE_INSTRUCTION` добавить «Для правок существующих
-      файлов используй `apply_patch` с минимальным контекстом; `write_file` — только
-      для новых файлов или полной замены».
+- [ ] Мониторинг ресурсов: перед `_generate` проверять доступную RAM через `psutil`;
+      при < 10% — эмитить `budget.warning`. ВАЖНО: `n_ctx` фиксируется в конструкторе `Llama`
+      и на лету не меняется — «снизить на 25%» без перезагрузки невозможно. Реальные действия:
+      (а) урезать бюджет промпта (`_fit_messages` / `plan_budget`, уже есть);
+      (б) при повторяющемся дефиците — предложить перезагрузку модели с меньшим окном
+      явным действием пользователя (12.2), не молча.
+- [ ] **Мягкое вытеснение (Graceful Eviction)**: Если `ModelPool` хочет загрузить новую
+      модель, но нет места, не падать, а выгружать самую старую (LRU) с предупреждением в UI:
+      "Модель X выгружена, чтобы освободить память для Y".
+      Используется ленивой загрузкой (12.2) и гигантами ANALYST_PRO (4.10): проверка RAM
+      перед загрузкой + предупреждение о вытеснении до старта, а не после OOM.
+- [ ] **Каскадный Fallback**: Если `AgentLoop` зацикливается (3 итерации с одинаковыми тулами),
+      автоматически предложить пользователю: "Задача сложная. Переключиться на более мощную
+      модель (DeepSeek-R1)?".
+- [ ] **Progressive Timeout (Watchdog) & Partial Result**: Вместо жесткого `time_budget_s`
+      ввести проверку: если за последние 60 секунд нет новых токенов или тулов — прерывать.
+      В UI отдавать Partial Result (карта проекта, готовая ASCII-схема, первые параграфы).
+      Добавить кнопку **«▶ Продолжить»**, которая отправляет агенту состояние и просит
+      завершить оставшуюся часть.
+- [ ] **Speculative Decoding (Будущее)**: Если `llama-cpp-python` поддерживает `draft_model`,
+      добавить конфигурацию: маленькая модель (1.5B) генерирует черновик, большая (32B)
+      проверяет. Это даст скорость 1.5B и качество 32B на CPU.
 
-### 10.2 `run_tests` tool
+### 11.3 Статический анализ кода и Git Intelligence — `[ ]`
 
-- [ ] **`tools/test_ops.py::run_tests`** (capability `shell`, `ask_first`, AGENT-only):
-  - Аргументы: `framework: Literal["pytest","unittest","dotnet","go","npm"]`,
-    `target: str | None`, `timeout_s: int
+- [ ] AST-интеграция: переписать `FileIndexer.chunk_file` для Python/C#/JS/Go на чанки
+      по AST-узлам. НЕ добавлять `tree-sitter-languages`: в `fs/intel/langs.py` и extra `[intel]`
+      уже используются per-language пакеты (`tree_sitter_python`, `tree_sitter_c_sharp`, …) —
+      второй источник грамматик даст конфликт версий/ABI. Единственная точка загрузки —
+      существующий `_grammar_or_none`.
+- [ ] Версия индекса: `chunk_id = md5(file_path:chunk_index)`; при смене схемы чанкинга
+      индексы поедут, а `incremental_scan` сравнивает только sha256 файла — неизменённые
+      файлы останутся со старыми строковыми чанками. Нужен `index_schema_version` в
+      `project_state.json` + принудительная переиндексация при его изменении.
+- [ ] **Radon & Complexity**: Добавить `radon` для Python. В `ProjectIntel` вычислять
+      цикломатическую сложность (CC) для каждой функции. Передавать LLM: "Функция X имеет
+      CC=15 (высокая), вероятно содержит баги".
+- [ ] **Git Intelligence**: Использовать `git log -p` и `git diff` для создания
+      структурированной сводки: "Файл X менялся 5 раз за неделю, последний коммит "fix
+      auth bug" от Ивана". Передавать эту сводку в системный промпт как "горячие точки".
+- [ ] **LSP-enhanced DependencyGraph**: Использовать `agents/lsp_bridge.py` (LSP) для
+      дополнения `fs/intel/` реальными вызовами функций, а не только текстовыми совпадениями.
+      Это устранит «слепые зоны» в графе для динамических языков и рефлексии.
+
+### 11.4 Проактивность (Background Agent) — `[ ]`
+- [ ] **Фоновый аудит проекта**: При открытии проекта запускать в отдельном `QProcess`
+      легкий анализ (LSP-ошибки, устаревшие TODO, отсутствующие тесты, `radon`-сложность).
+      Результат — в `StatusDashboard` (иконка "💡 3 совета по улучшению").
+- [ ] **Умные уведомления**: Если пользователь долго не пишет, предложить: "Я заметил,
+      что вы работали над X. Хотите, я подготовлю план рефакторинга?".
+
+### 11.5 Инструменты для общества и просвещения — `[ ]`
+- [ ] **`analyze_table`**: Инструмент для работы с XLSX/CSV. Умеет делать описательную
+      статистику, группировку и базовые графики (через `matplotlib`).
+- [ ] **`translate_text`**: Локальный перевод (NLLB-200 или Qwen) для документов и чата.
+      Интеграция в `DocumentPreviewDialog`.
+- [ ] **Local Wiki**: Инструмент для создания Markdown-заметок в `.ollidesk/wiki/`,
+      которые автоматически попадают в RAG.
+
+### 11.6 True Air-Gapped Mode — `[ ]`
+
+- [ ] **Сетевой блокиратор**: В `core/security.py` добавить глобальный флаг `strict_offline`.
+      При его включении блокировать исходящие соединения (кроме `127.0.0.1`). Перехват только
+      `socket.socket.connect` неполон и даёт ложное чувство защиты: обходится через
+      `connect_ex`, `socket.create_connection` и UDP `sendto`. Перекрывать все пути +
+      transport factory asyncio; ставить перехват ДО создания любых клиентов.
+- [ ] Дублирующий слой: `agents/search_providers.py` вообще не зовёт
+      `assert_outbound_allowed` (в отличие от `lsp_bridge`). Добавить проверку в провайдеры
+      и в `download_slm`, чтобы allowlist работал и без глобального патча.
+      Тест: `tests/core/test_strict_offline.py` (connect/connect_ex/create_connection/sendto).
+
+### 11.7 Prompt Caching (стабильный префикс) — `[ ]`
+
+- [ ] Стабильный префикс: главный разрушитель кэша — не порядок секций, а счётчики в
+      НАЧАЛЕ промпта. `_build_system_prompt` кладёт в `pre`-блок строку «ТЕКУЩАЯ ИТЕРАЦИЯ: N …
+      Потрачено: T tok · S сек», меняющуюся каждый шаг; сверху `LocalLLMClient._prepare_messages`
+      дописывает `_LANGUAGE_INSTRUCTION`/`_FORMAT_INSTRUCTION`/tool-instruction (зависит от
+      реестра tools), а `_fit_messages` режет system при переполнении. Пока это так,
+      переупорядочивание map/rules/AGENTS.md не даст ничего.
+      Порядок работ: (1) вынести счётчики итераций/бюджета в ХВОСТ system или в отдельное
+      user-сообщение; (2) зафиксировать порядок неизменяемых инструкций; (3) только затем
+      упорядочить `project_map`/`rules.md`/`AGENTS.md` и хэшировать их для проверки.
+- [ ] Дисковый KV-кэш: ключ обязан включать digest модели + `n_ctx` + хэш префикса
+      токенов, иначе после смены модели (12.3) или окна будет отдан чужой KV → мусор на выходе.
+      Приватность: KV содержит код проекта; хранить в `<проект>/.ollidesk/`, с retention и
+      исключением из индексации/бэкапа.
+Адаптивный `max_tokens` — вынесен в 4.6.E (единый владелец), здесь не дублируется.
+
+---
+
+## Фаза 12 — Сессии, режимы и ленивая загрузка
+
+### 12.1 Сквозные сессии и правая панель — `[ ]`
+
+Сейчас: `SessionManagerDialog` (9.6.4) — модалка, не панель; имён нет; переключение
+сессии не управляет проектом. Сессии без проекта используют `project_path="global"`.
+- [ ] `[предусловие]` Безопасная отмена индексации (2.3, блокер): без generation-счётчика
+      в `IndexingController` переключение проекта запишет состояние старого проекта в
+      `project_state.json` нового. До этой правки переключение сессий включать нельзя.
+- [ ] `[предусловие]` `SessionStore.create_session` генерирует id с точностью до секунды
+      (`session_%Y%m%d_%H%M%S`) → две «новые сессии» в одну секунду дают IntegrityError по
+      PRIMARY KEY. Добавить суффикс (uuid4 hex[:6]) до появления кнопки «Новая сессия».
+- [ ] `SessionStore`: колонки `title TEXT`, `last_mode TEXT` (миграция через
+      `PRAGMA table_info` — паттерн есть в `messages`, повторить для `sessions`); обновить
+      `SessionInfo` и `list_sessions`. Авто-имя: первые ~48 символов первого user-запроса;
+      переименование (F2/контекстное меню).
+- [ ] Реестр проектов (логические группы): таблица `projects(id, name, path, pinned,
+      last_opened)` в `~/.ollidesk/sessions.db`; `sessions.project_id` + миграция
+      `project_path` → `project_id` («global» → без проекта; существующие пути →
+      авто-созданный проект с именем каталога и привязанным path). Проект может жить
+      без каталога (path=NULL): только группа чатов.
+- [ ] Панель сессий — СЛЕВА; UI/раскладка/группы — 12.4. Здесь только данные и
+      семантика: список, поиск, новая/переименовать/удалить/экспорт/переместить между
+      проектами — переиспользовать логику диалога, не дублировать.
+- [ ] Семантика переключения: `session.project_id` → `projects.path`; путь пуст →
+      новый `MainWindow._close_project()` (стоп индексации, `vector_store=None`,
+      дерево `None`, `chat_panel.set_project_root("")`, `reset_pipeline`, сброс
+      RAG/map, дашборд); иначе `_do_open_project(path)` БЕЗ сброса истории +
+      `load_history`. Legacy-сессии без project_id читаются через project_path.
+- [ ] Нейминг в данных: `project_path` хранит путь КАТАЛОГА; «проект» в новых
+      строках/сущностях = логическая группа. Колонки и ключи не переименовывать.
+- [ ] Инвариант: режим — представление, сессия — контекст; смена Chat/Agent не создаёт
+      новую сессию. Стык с 2.8: единый `ChatService.build_agent_context` при переключении.
+      Тесты: `tests/state/test_session_titles.py`, `tests/ui/test_session_switch.py`, миграция.
+
+### 12.2 Отключить автозагрузку SLM (ленивая загрузка) — `[x]`
+
+Сейчас autoload зашит в ЧЕТЫРЁХ местах: `_detect_backends_timer(100мс) →
+_detect_and_load_slm`; `set_project_root → QTimer(1500, _ensure_orchestrator)`;
+`reload_slm` (сразу `_detect_and_load_slm` + QTimer(1500) ensure);
+`_on_planner_changed → QTimer(100, _ensure_orchestrator)`. Плюс `auto_select_model=True`
+молча подменяет модель и пишет конфиг.
+- [x] Новый флаг `slm.auto_load: bool = False` (в `_GLOBAL_ONLY_KEYS`).
+- [x] Обусловить все четыре пути; явная кнопка «⚡ Загрузить модель» + статус
+      «не загружена» в дашборде. Закрытие `SLMModelsDialog` с изменениями при
+      `auto_load=false` только сбрасывает пул, а не грузит модель немедленно.
+- [x] Согласовать с 11.4: фоновый аудит при открытии проекта не должен поднимать модель
+      (только детерминированные анализаторы), иначе ленивая загрузка обходится с первого шага.
+      (Фонового аудита 11.4 в коде пока нет; общий гейт `_slm_autoload_enabled()` уже стоит
+      на всех путях открытия проекта — будущий аудит обязан его уважать.)
+- [x] Load-on-demand по роли при первом запросе (`_client_and_model` /
+`_ModelPoolLoadThread`), с проверкой RAM (стык с 11.2 Governor).
+      (Реализовано для первого запроса: отложенный текст → `load_slm_now()` → одна модель;
+      полный парк по-прежнему поднимается явно через меню или research при готовом Orchestrator.)
+- [x] `auto_select_model` не перезаписывает `selected_model` без явного opt-in.
+      (Автовыбор действует только на текущий запуск, конфиг не пишется.)
+
+Предусловие для 12.3: Chat не должен поднимать парк Agent.
+Тест: `tests/ui/test_no_autoload.py` — старт приложения без единого вызова `Llama()` (мок).
+
+### 12.3 Пресеты Chat/Agent и судьба Plan — `[ ]`
+
+4.7.G — про «добавить подсказки»; это противоположное направление. Нужен
+`ModeUiPreset`, применяемый в `_on_mode_changed`:
+
+- [ ] Chat: одна модель; скрыты `PipelineSelectors` (dual принудительно off для Chat),
+      `ProfilesSelector`, дерево/выбор проекта; web-search и чтение файлов разрешены.
+      Единый владелец клиента: НЕ заводить путь загрузки мимо `ModelPool` —
+      `_client_and_model(CHAT)` уже берёт `Role.PLANNER` из пула, а отдельный `_slm_client`
+      даст второй экземпляр того же файла (двойная VRAM) и нарушит правило AGENTS.md
+      «какая модель/клиент — только `_client_and_model`». Решение: роль CHAT в пуле +
+      `max_loaded`, а не параллельный кэш.
+- [ ] Web-search работает через `chat_auto_tools` → `session_overrides`. Секция `confirm`
+      сейчас НЕ участвует в `effective_policy` (сигнал `confirm_web_search_changed` без
+      подписчиков) — «зафиксировать confirm.web_search=false» значит закрепить нерабочий
+      механизм. Либо подключить `confirm` в security-слой отдельной задачей, либо убрать
+      его из формулировки пресета.
+- [ ] Agent: видимы парк (P/A/2M), каталог и роль; профили как видимая сущность
+      убраны ВЕЗДЕ (их семантика — в пресетах и тумблерах Chat).
+- [ ] Тумблеры Chat (семантика бывших профилей): «Документы/RAG» = research
+      (read-only + docs-RAG + web); «Чистый диалог» = learning (tools off, RAG off).
+      Оба off = обычный Chat с web и чтением файлов. Пресет Agent = development.
+- [ ] Роли: Chat — принудительно default-роль (пикера нет); Agent — пикер в ⚙ +
+      авто-подсказка по языкам каталога (`fs/intel`), совет один раз на каталог, snooze;
+      смена роли — на следующий запрос.
+- [ ] Размещение контроллеров (сегмент режима в композере, mode-aware верхняя
+      панель и статус-бар) — 12.4; здесь только что включено/выключено per mode.
+- [ ] Приоритет источников режима: их три (`ProjectSettings.mode`, `config.last_mode`,
+      `session.last_mode` из 12.1), плюс `_apply_profile` выставляет `mode_combo` из
+      `profile.agent_mode`. Со скрытым в Chat селектором профилей невидимый контроллер
+      управляет видимым режимом. Зафиксировать порядок: сессия → проект → профиль →
+      глобальный конфиг; в Chat профиль режим не меняет.
+- [ ] Безопасность чтения ФС в глобальном Chat: `SandboxedPathResolver` при `root=None`
+      возвращает любой путь ДО проверки секретов — это дыра, а не фича. `is_denied_file`
+      должен применяться и при `root=None`; запись исключена (modes); корень — cwd/домашний
+      каталог; оформить через freedom-матрицу, а не снятием песочницы.
+- [ ] Plan — убрать из UI, оставить `AgentMode.PLAN` внутри. Смысловая нагрузка Plan
+      (read-only whitelist + лимиты) покрывается `freedom_level="research"` + `tool_policies`
+      профиля (write/git/shell уже excluded). Orchestrator триггерится по тексту вопроса,
+      не по режиму — research не пострадает. Миграция: `ProjectSettings.mode="plan"` → agent;
+      research-профиль → `agent_mode="agent"`.
+      Координация с 4.7.G: подсказки показываются только там, где селекторы видимы (Agent).
+      Тесты: `tests/ui/test_mode_presets.py`, `tests/ui/test_profiles.py` (миграция plan).
+
+### 12.4 Оболочка окна: сайдбар сессий, раскладка 20/60/20, композер, нейминг — `[ ]`
+
+Владелец: раскладка, виджеты, строки UI. Данные сессий/реестр — 12.1; политики
+пресетов — 12.3; ленивая загрузка — 12.2; отмена индексации — 2.3-мин; кэш
+вложений — 5.6. Разработчик — автономный Agent: СНАЧАЛА preflight-проверка в
+коде и отчёт, и только потом правки. Расхождение с ожиданием = стоп и доклад
+пользователю, не «починить наугад».
+
+- [ ] `[gate]` Preflight: прочитать и подтвердить в коде (файл:символ → ожидание):
+      - `ui/widgets/pipeline_selectors.py::_fill_combo/_on_*_selected` → селекторы
+      читают конфиг, не пул; `ui/chat/panel.py::_client_and_model` → при
+      `_model_pool is None` fallback на `_slm_client`. Вывод: UI может показывать
+      30B, а обслуживает 3B. Фикс факта — 12.4; единый владелец клиента — 12.3.
+      - `ui/chat/panel.py::_setup_ui` → захардкожены `#f5f5f5` (status_label),
+      `#e8f5e9`/`#fff3e0` (tool_status_label), `#ccc` (scroll_area/input_edit);
+      не из `ui.theme`. Фикс — 12.4.
+      - `ui/widgets/status_dashboard.py` → пилюли всегда рисуют «—»;
+      `hidden_status_pills` прячет только memory/mcp/freedom/inbox; mode-awareness
+      нет. Фикс — 12.4.
+      - `ui/chat/panel.py::_clear_chat/clear_btn` → `keep_session=False` сбрасывает
+      `_session_id`; глобальная деструктивная кнопка. Фикс — 12.4 (меню сессии).
+      - `ui/chat/panel.py::_apply_profile/_apply_initial_profile` → выставляет
+      `mode_combo` из `profile.agent_mode` (blockSignals); скрытый селектор
+      управляет режимом; источники режима: `ProjectSettings.mode`,
+      `config.last_mode`, `session.last_mode` (12.1). Фикс приоритета — 12.3;
+      12.4 не добавляет четвёртый источник.
+      - `state/session_store.py` + `ui/main_window.py` → сессии УЖЕ глобальные
+      (`~/.ollidesk/sessions.db`), колонка `project_path` + "global";
+      `create_session` id с точностью до секунды; `list_sessions` без title;
+      `_do_open_project` грузит только `sessions[0]`. Фиксы — 12.1.
+      - `ui/indexing_controller.py::stop/_on_state_ready/_on_thread_finished` +
+      `IndexingThread.run` (`asyncio.run`) → `quit()+wait(2000)` не останавливает;
+      устаревший `state_ready` перезаписывает `_state_to_save` после `configure()`
+      → состояние старого каталога пишется в `project_state.json` нового.
+      Фикс — 2.3-мин (блокер переключения каталогов).
+      - `tools/attached_files.py` + `panel.py::load_history/_clear_chat` → вложения
+      в памяти, при переключении теряются, из истории не восстанавливаются.
+      Фикс — 5.6 (блокер сайдбара).
+      - `ui/chat/panel.py::_role_for_mode/_client_and_model` → CHAT→`Role.PLANNER`
+      из пула; второго пути загрузки нет; 12.3/12.4 не заводят `slm.chat_model_id`
+      мимо пула (двойная VRAM).
+      - `core/policy.py::effective_policy` + `ui/menus.py::confirm_web_search_changed`
+      → `confirm` не участвует (подписчиков нет); CHAT web_search auto через
+      `chat_auto_tools`→`_current_session_overrides`. Не кодировать `confirm` в
+      пресеты (12.3).
+      - `core/sandbox.py::SandboxedPathResolver.resolve` → при `root=None` возврат
+      пути ДО проверки секретов. Фикс — 12.3.
+      - `ui/chat/backends.py::reload_slm` + `panel.py::set_project_root/
+      _on_planner_changed/_detect_backends_timer` → четыре пути автозагрузки; флаг
+      12.2 гейтит все; переключение режима в 12.4 не поднимает парк eagerly.
+      - `ui/main_window.py::_create_left_panel/_setup_ui` → слева сейчас дерево,
+      сплиттер [320,800], center stack чат/редактор; `_close_project` отсутствует;
+      строки «Проект: …». Фиксы — 12.1 (`_close_project`) и 12.4 (раскладка/строки).
+      - `ui/dialogs/session_manager_dialog.py::_create_project_from_session` +
+      `config.recent_projects` → создаёт КАТАЛОГ с AGENTS.md; ключ recent_projects.
+      Нейминг/разделение — 12.4.
+      - `fs/intel` (`ProjectIntel.languages`) → есть для авто-подсказки роли в Agent.
+- [ ] Отчёт preflight → `docs/UI_PREFLIGHT.md` (создать): по пункту
+      «подтверждено / расхождение + файл:строка». Правки 12.1–12.4 не начинать до
+      отчёта; расхождения — стоп и доклад.
+- [ ] Нейминг (только UI-строки и новые сущности): «Проект» = логическая группа
+      чатов (реестр 12.1); «Каталог» = папка файлов на диске. Замены: статус
+      «Проект: не открыт»→«Каталог: не открыт»; `project_label`/заголовок окна; меню
+      «Открыть проект…»→«Открыть каталог…»; «Недавние проекты»→«Недавние каталоги»;
+      кнопка диалога сессий «Создать проект из сессии»→«Создать каталог из сессии…»
+      + отдельное «Новый проект (группа)…». Идентификаторы/колонки/ключи
+      (`project_path`, `recent_projects`, `ProjectSettings`) НЕ переименовывать;
+      в docstring пометить «каталог». Новые строки термины не смешивают.
+- [ ] Раскладка: `QSplitter` [сайдбар | центр | каталог]; стартовые размеры
+      20/60/20; правая панель СКРЫТА без каталога (центр ~80%); обе боковые
+      сворачиваемые; дерево (`FileTreeController.tree`) + прогресс индексации
+      переезжают направо; center stack без изменений (чат стр.0 / редактор стр.1);
+      редактор направо не переезжает.
+- [ ] Сайдбар (слева): группы «Проекты» (сворачиваемые, реестр 12.1) → сессии
+      проекта; ниже «Чаты» (global); поиск; «+ Новый чат»; контекст сессии:
+      переименовать/удалить/экспорт/переместить в проект/очистить историю
+      (с подтверждением); подсветка активной; переключение — через семантику 12.1
+      (без сброса истории; каталог грузится/выгружается).
+- [ ] Композер: слева сегмент [Chat|Agent] (Plan скрыт, 12.3); пилюля модели
+      показывает ФАКТ (`_client_and_model`/spec пула) + «не загружена» + кнопка
+      загрузки (12.2); тумблеры Chat «Документы/RAG» и «Чистый диалог» (семантика
+      12.3); «📎» и Send/Stop на месте; смена режима не создаёт сессию и не грузит парк.
+- [ ] Верхняя панель mode-aware: Chat = [📁 каталог][⚙]; Agent = + компактный
+      парк (P/A/2M); роль по умолчанию в ⚙ + авто-подсказка по языкам каталога
+      (`fs/intel`) — совет, не приказ; `ProfilesSelector`/`role_combo`/селектор
+      режима/«Очистить» из верхней панели убраны.
+- [ ] Статус-бар: mode-aware наборы пилюль (Chat: модель/tok/s/net/media;
+      Agent: + coder/git/RAG/tools/budget); пустые «—» скрыты до появления значения;
+      лента событий — пилюля «📡 N», разворачивает существующий `LiveEventsPanel`;
+      `status_label`/`tool_status_label`/рамки — токены `ui.theme` (убрать белую
+      полосу в тёмной теме).
+      Тесты: `tests/ui/test_shell_layout.py`, `tests/ui/test_sessions_sidebar.py`,
+      `tests/ui/test_composer_mode.py`, `tests/ui/test_status_pills_mode.py`,
+      `tests/ui/test_model_fact_pill.py`, `tests/ui/test_theme_tokens_no_hardcode.py`,
+      `tests/ui/test_naming_strings.py`.
+
+Приёмка: preflight-отчёт есть и все блокеры закрыты владельцами; Chat — одна
+модель-факт + тумблеры; Agent — парк/каталог/роль-совет; переключение сессии
+с каталогом не портит индекс (2.3-мин) и сохраняет вложения (5.6); пустой
+правой панели нет; белой полосы в тёмной теме нет; «Очистить» только в меню
+сессии; Plan нет в UI, `AgentMode.PLAN` жив; термины не смешаны.
+При закрытии: AGENTS.md §4 (композиция: слева сессии, справа каталог),
+§12 (нейминг Проект/Каталог; preflight-gate для UI-фаз).
+
+---
+
+## Быстрый бэклог (мелочи)
+
+- [ ] **`uv.lock` рассинхронизирован с `pyproject.toml`**: объявлен
+      `llama-cpp-python>=0.3.0` (и транзитивный `diskcache`), в локе их нет. Любой
+      `uv run` / `uv sync` молча переписывает лок, и правка попадает в случайный коммит.
+      Перегенерировать один раз (`uv lock --upgrade-package llama-cpp-python`) и держать
+      лок в коммитах. Причина — лок собран до добавления SLM-зависимости.
+      При перегенерации проверить поддержку `tensor_buft_overrides` в wheel (4.8).
+- [ ] **`pyproject.toml` → `hatchling`** вместо `setuptools` (упростит сборку wheel,
+      PEP 517).
+- [ ] **`.gitignore` игнорирует `Notes.md`/`Roadmap.md`/`Model.md` по имени** — файлы
+      уже отслеживаются, но новые такие же будут скрыты. Переименовать правила на
+      `/Notes.md` и т.п.
+- [ ] **Добавить `pyright`/`basedpyright`** как второй тайпчекер (VS Code-режим);
+      mypy остаётся в CI. Разница в диагностике выявит потенциальные баги.
+- [ ] **`py-spy` в CI** для профилирования GUI-потока (2.3): `py-spy record` на
+      10-секундном smoke-тесте, порог — ни одна функция не блокирует GUI > 100 мс.
+      Пока не начато.
+- [ ] **`multiprocessing`/`QProcess` для индексации** (2.3): `IndexingProcess` вместо
+      `IndexingThread`, `LSPProcess` для LSP. Пока не начато.
+- [ ] **`pyproject.toml`: группы `bench`, `search`, `browser`**:
+      - `bench` — `pytest-benchmark`.
+      - `search` — ничего (SearXNG/OpenSERP клиенты — только HTTP, не тянут пакетов).
+      - `browser` — `playwright` (опционально, уже упоминается в `agents/browser_client.py`).
+
+---
+
+## Приоритеты
+
+**Порядок сверху вниз — по соотношению «польза / риск регрессии» с учетом миссии
+автономности и адаптивности.**
+
+4.9 Хранилище LM Studio (1.5–2.5 дня) — ✅ реализовано: общий каталог, миграция, импорт; до 4.8/4.10.
+0.3 Tool-calls Qwen3 MoE + диалекты (1–2 дня, включает 4.7.J GBNF) — ✅ реализовано:
+нативные диалекты, opt-in GBNF для json, non-thinking 2507. P0 закрыт.
+12.2 Ленивая загрузка SLM (0.5 дня) — ✅ реализовано: флаг `slm.auto_load=false`,
+гейтинг всех путей автозагрузки, кнопка «⚡ Загрузить модель», load-on-demand по запросу.
+0.4 Двойной вывод list_directory и дубли в реестре (0.5 дня) — ✅ реализовано:
+один проход листинга, уникальный `ALL_TOOLS`, `apply_patch` оставлен в coding-flow.
+0.2 Пробелы при стриминге SLM (0.5–1 день) — P0: нечитаемый вывод блокирует всё.
+12.1 Сквозные сессии (2–3 дня) — правая панель, имена, переключение проект/global.
+12.3 Пресеты Chat/Agent, Plan убрать из UI (1–2 дня) — упрощение UX после сессий.
+12.4 Оболочка: сайдбар сессий, раскладка 20/60/20, композер, нейминг (2–3 дня) —
+после 12.1/12.2/12.3/2.3-мин/5.6; preflight-gate до правок.
+11.3 Статический анализ (AST, radon) & Git Intelligence (2–3 дня) — Дает модели
+детерминированную выжимку о коде. Устраняет главную проблему трассировки: нехватку
+достоверных данных.
+11.7 Prompt Caching & Adaptive Tokens (1–2 дня) — Снижает TTFT в разы (с 5с до
+0.5с) за счет стабильного префикса. Адаптивный `max_tokens` избавляет от обрезанных ответов.
+11.1 Interactive Clarification & Active Retrieval (1–2 дня) — Уточняющие вопросы
+до старта и поиск доказательств после верификации. Резко снижает галлюцинации.
+11.2 Dynamic Resource Governor & Progressive Timeout (1–2 дня) — Внедрение
+Partial Result, кнопки «Продолжить» и «Стоп-крана». Делает поведение предсказуемым
+и удобным для пользователя.
+4.7.B Benchmark-прогоны (1 день + прогоны) — фундамент цифр для рекомендаций;
++ A/B UD-квантов и MoE hybrid (4.8/4.10).
+4.8 MoE Hybrid (2–4 дня + прогоны) — VRAM attention + RAM experts; после 0.3/4.9/4.7.B.
+4.10 UD-кванты и советующие рекомендации (1.5–2 дня) — после 0.3/4.9; A/B по 4.7.B.
+4.7.E Hardware-Aware Task Classifier & Recommender (1-1.5 дня) — создание ядра
+рекомендательной системы на основе бенчмарков и Governor.
+4.7.I Intent Router (Fast-Path) (0.5 дня) — мгновенные ответы на «Да/Нет/Спасибо»
+без вызова модели. Колоссальный прирост отзывчивости.
+2.8 Миграция `ChatService` в `_do_chat/_do_agent` (0.5–1 день) — убирает ~30
+строк дублирования, упрощает тесты. Риск средний, но тесты уже готовы.
+4.7.G Адаптивный UI и рекомендации (1.5–2 дня) — Model Recommendation Wizard,
+визуальные подсказки, fast-path router. Делает OlliDesk "умным" с первого запуска.
+4.7.H Dynamic Ollama Modelfile (1 день) — генерация `Modelfile` под железо для
+максимальной скорости Ollama на Windows (правильные `num_gpu`, `use_mmap`, `num_batch`).
+11.6 True Air-Gapped Mode (0.5 дня) — критически важно для миссии (работа в
+закрытых сетях, защита от случайных утечек).
+4.6.E Единый контур output-бюджета (0.5–1 день) — единственный владелец
+«адаптивный max_tokens»; согласовать reserve ↔ cap ↔ budget (на него ссылаются 4.6.B и 11.7).
+4.6.B `op_type` в `AgentLoop` (0.5 дня) — temperature 0.35 для синтеза, 0.0 для
+tool_calls. Эффект заметен в research/coding, риск минимальный.
+4.6.C `model_digest` (0.5 дня) — предотвращает ложный «tools supported» после
+обновления модели через `ollama pull`.
+4.6.D Удалить мёртвый код (0.5 дня) — дубли, закомментированные блоки; косметика, низкий риск.
+11.5 Инструменты для просвещения (`analyze_table`, `translate_text`, Local Wiki)
+(2–3 дня) — расширяет миссию OlliDesk за пределы IT.
+
+**Что не делать:**
+- LoRA-адаптеры, Self-RAG, дообучение, Multi-Agent (4.7.F) — отклонено.
+- Внешние провайдеры LLM (OpenAI) — архитектурно все модели локальные.
+- Генерация изображений (SD/ComfyUI) — вне объёма OlliDesk.
+- Переписывание UI на SolidJS/TS, PWA, multi-server — не наш путь.
+- Форсировать UD-кванты, удалять стандартные кванты из каталога, авто-скачивать
+  гиганты и обещать качество без локального замера (4.10) — только совет + A/B.
+- Вводить «режим архитектора» как новый AgentMode — использовать ANALYST_PRO (4.10).
+- Применять GBNF к нативным XML/harmony-диалектам (0.3/4.7.J).
+- Копировать патч Google без адаптации сигнатур/полей (4.8); fallback «просто убрать
+  overrides» при n_gpu_layers=-1 — OOM.
+- Автоперенос файлов во внешний каталог LM Studio и авто-cleanup чужих файлов (4.9).
+- Менять дефолтный STT-движок без локального CER/скорости на эталонных русских
+  записях (5.3) — whisper.cpp/Vosk/GigaAM подключаются для сравнения, не «потому что лучше».
+- Тянуть whisper.cpp/Vosk/GigaAM как обязательные зависимости — только опциональные
+  extra + ленивый импорт; отсутствие движка не валит приложение.
+- Нормализовать текст одним промптом «приведи в порядок» и перезаписывать сырой
+  транскрипт (5.4) — конвейер обратим, fidelity-check обязателен.
+- Расширять `write_file` на CHAT ради сохранения расшифровки (5.5) — сохранение
+  делается UI-действием; путь вне проекта — только через явный диалог.
+- Класть FileStore в RAG-индекс или бэкап проекта по умолчанию (5.6) — там код
+  и записи совещаний; retention и явный экспорт обязательны.
+- Дублировать сквозную задачу в двух разделах (max_tokens, GBNF, prefix caching) —
+  один владелец, остальные ссылаются.
+- Авто-подтверждать `shell`/`git`/`fs.write` по регулярке Intent Router (4.7.I) —
+  обход Policy Engine и audit.db.
+- «Снижать n_ctx на лету» без перезагрузки модели (11.2) — параметр конструктора Llama.
+- Рассчитывать на JavaScript в `QTextBrowser` (9.5.1) — движка там нет.
+- Заводить второй источник tree-sitter грамматик поверх per-language пакетов (11.3).
+- Индексировать модели по `filename` без `repo` (4.9) — коллизии basename.
+- Считать бенчмарк валидным без `params=`/`device`/`n_ctx_hint` (4.7.B).
+- Начинать UI-правки 12.1–12.4 до preflight-отчёта (12.4): расхождение с ожиданиями
+  = стоп и доклад, не «починить наугад».
+- Смешивать «Проект» (логическая группа чатов) и «Каталог» (папка на диске) в новых
+  строках UI; переименовывать колонки/ключи (`project_path`, `recent_projects`).
+- Показывать пустую правую панель без каталога; добавлять четвёртый источник режима.
+
+---
+
+## AGENTS.md — что надо обновить при закрытии очередного пункта
+
+Обновил структуру `AGENTS.md` под актуальное состояние (см. отдельный файл). При
+закрытии любого пункта из этого плана — короткое обновление в `AGENTS.md`:
+
+- **§4 «Пакеты»** — добавить новый модуль/метод или убрать `[план X.Y]`.
+- **§5 «Пайплайн»** — если меняется поведение агента (например, `op_type` в 4.6.B —
+  добавить строку про температуру).
+- **§9 «Тесты»** — добавить новый тест-файл.
+- **§12 «Подводные камни»** — если открылся новый подводный камень (например,
+  для 11.2 «Resource Governor должен проверять RAM перед каждым `_generate`»).
+
+**Правило обновления:**
+- `[ ]` → `[x]` в этом файле — **удалить раздел целиком** (файл должен содержать только
+  то, что осталось).
+- В `AGENTS.md` — добавить одну строку в §4/§5/§12, а не копировать весь раздел плана.
+
+Историю закрытия (кто, когда, какой PR) — держать в git-логах через Conventional Commits
+(`feat: 11.1 Interactive Clarification в Orchestrator`). `cliff.toml` группирует по
+`feat:`/`fix:`/`chore:` — `CHANGELOG.md` автоматически отразит закрытие.

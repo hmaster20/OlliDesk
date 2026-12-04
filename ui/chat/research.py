@@ -6,15 +6,11 @@
   * ленивую загрузку двухмодельного пайплайна (planner + analyst);
   * создание `Orchestrator` и обработку его событий/результата;
   * индикатор пайплайна (`_pipeline_status_label`, `_update_pipeline_status`).
-
-Поля объявлены в ChatPanel.__init__ (`_current_thought_stream`,
-`_research_mode_active`, `_pending_final_answer`, `_last_research_summary`,
-`_model_pool`, `_orchestrator`, `_pool_load_thread`, `_pool_load_failed`,
-`_pipeline_selectors`, `_dashboard` и др.). Миксин использует их через self.
 """
 
 from __future__ import annotations
 
+from collections.abc import Callable
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
@@ -22,20 +18,18 @@ from loguru import logger
 from PySide6.QtCore import QTimer, Slot
 
 from agents.model_pool import ModelPool, Role
+from agents.ollama_client import MessagePart, TextPart
 from agents.orchestrator import Orchestrator, RunResult
 from core.budget import ApproxCounter
 
 if TYPE_CHECKING:
-    pass
+    from agents.ollama_client import ChatMessage
+    from ui.chat.message_item import ChatMessageItem
 
 
 class ResearchMixin:
     """Методы ChatPanel для research-режима и двухмодельного пайплайна."""
 
-    # ------------------------------------------------------------------
-    # Поля ChatPanel (class-level для mypy).
-    # ------------------------------------------------------------------
-    _current_thought_stream: Any  # ChatThoughtStream | None
     _research_mode_active: bool
     _research_cancelled: bool
     _pending_final_answer: str
@@ -51,9 +45,21 @@ class ResearchMixin:
     project_root: str
     status_label: Any  # QLabel
 
-    # ------------------------------------------------------------------
-    # Сброс research-состояния (вызывается перед каждым запросом).
-    # ------------------------------------------------------------------
+    _current_assistant_parts: list[MessagePart]
+    _current_assistant_text: str
+    _current_assistant_reasoning: str
+    _last_assistant_widget: ChatMessageItem | None
+    _session_id: str | None
+    _messages: list[ChatMessage]
+    session_store: Any
+    scroll_layout: Any
+
+    _scroll_to_bottom: Callable[[], None]
+    _sync_dashboard: Callable[[], None]
+    _reset_send_button: Callable[[], None]
+    _ensure_assistant_widget: Callable[[], ChatMessageItem]
+    _add_message: Callable[..., Any]
+    pipeline_status_changed: Any  # Signal(str)
 
     def _reset_research_state(self) -> None:
         """Сбрасывает state текущего research-прогона перед новым запросом."""
@@ -61,11 +67,9 @@ class ResearchMixin:
         self._research_cancelled = False
         self._pending_final_answer = ""
         self._last_research_summary = None
-        self._current_thought_stream = None
-
-    # ------------------------------------------------------------------
-    # Слоты research-режима (подключаются в _connect_agent_thread_signals).
-    # ------------------------------------------------------------------
+        self._current_assistant_parts = []
+        self._current_assistant_text = ""
+        self._current_assistant_reasoning = ""
 
     @Slot(bool)
     def _on_research_mode_detected(self, is_research: bool) -> None:
@@ -81,36 +85,19 @@ class ResearchMixin:
 
     @Slot(str)
     def _on_thought_chunk(self, token: str) -> None:
-        """Токен мысли — в серый поток.
-
-        [M4] looks_like_ascii_junk рассчитан на блоки ≥20 символов, поэтому
-        на каждом отдельном токене не срабатывает. Проверяем накопленный
-        буфер (до 500 символов): если в нём уже накопилось ≥3 «каракулей» —
-        показываем вместо мыслей строку «резервный сбор данных».
-        """
+        """[UI-2024] Токен мысли — в ReasoningPanel внутри пузыря ассистента."""
         from agents.tool_grammar import looks_like_ascii_junk
-        from ui.chat.thought_stream import ChatThoughtStream
 
-        if self._current_thought_stream is None:
-            self._current_thought_stream = ChatThoughtStream()
-            self.scroll_layout.insertWidget(  # type: ignore[attr-defined]
-                self.scroll_layout.count() - 1,  # type: ignore[attr-defined]
-                self._current_thought_stream,
-            )
+        widget = self._ensure_assistant_widget()
+        panel = widget.reasoning_panel()
+        panel.append_thought_token(token)
 
-        self._current_thought_stream.append_thought_token(token)
-
-        # Периодически проверяем накопленный буфер (после ~5 токенов
-        # по 4+ символа он станет ≥20 и детектор начнёт работать).
-        buf = self._current_thought_stream._current_thought_buffer
+        buf = panel._current_thought_buffer
         if len(buf) >= 40 and looks_like_ascii_junk(buf):
-            # Сворачиваем «мысли» и оставляем только пометку.
-            self._current_thought_stream._current_thought_buffer = ""
-            self._current_thought_stream.append_nudge(
-                "⚙️ Резервный сбор данных (модель не вызвала инструмент)"
-            )
+            panel._current_thought_buffer = ""
+            panel.append_nudge("⚙️ Резервный сбор данных (модель не вызвала инструмент)")
 
-        QTimer.singleShot(0, self._scroll_to_bottom)  # type: ignore[attr-defined]
+        QTimer.singleShot(0, self._scroll_to_bottom)
 
     @Slot()
     def _on_final_answer_started(self) -> None:
@@ -151,33 +138,31 @@ class ResearchMixin:
         return bool(len(files) >= 2 or hypotheses or final_answer)
 
     def _show_research_passport(self, summary: dict) -> None:
-        """Вставляет виджет «Паспорт исследования» под финальным ответом."""
+        """Встраивает паспорт в конец пузыря ассистента."""
         from ui.chat.research_passport import ChatResearchPassport
 
+        if self._last_assistant_widget is None:
+            return
         try:
             widget = ChatResearchPassport(summary)
         except Exception as e:
             logger.warning(f"Не удалось построить паспорт исследования: {e}")
             return
-        self.scroll_layout.insertWidget(  # type: ignore[attr-defined]
-            self.scroll_layout.count() - 1,  # type: ignore[attr-defined]
-            widget,
-        )
-        QTimer.singleShot(0, self._scroll_to_bottom)  # type: ignore[attr-defined]
-
-    # ------------------------------------------------------------------
-    # Индикатор пайплайна
-    # ------------------------------------------------------------------
+        self._last_assistant_widget._parts_layout.addWidget(widget)
+        QTimer.singleShot(0, self._scroll_to_bottom)
 
     def _pipeline_status_label(self) -> str:
         """Короткое описание состояния двухмодельного пайплайна."""
+
         if self._model_pool is not None and self._orchestrator is not None:
             try:
-                planner_id = self._model_pool.spec(Role.PLANNER).model_id
-                analyst_id = self._model_pool.spec(Role.ANALYST).model_id
-                return f"⚡ 2-model: {planner_id} (GPU) + {analyst_id} (CPU)"
+                ps = self._model_pool.spec(Role.PLANNER)
+                an = self._model_pool.spec(Role.ANALYST)
+                if ps.model_id == an.model_id:
+                    return f"⚡ 1-model: {ps.model_id} ({ps.device})"
+                return f"⚡ 2-model: {ps.model_id} ({ps.device}) + {an.model_id} ({an.device})"
             except Exception:
-                return "⚡ 2-model: загружен"
+                return "⚡ pipeline: загружен"
 
         if self._pool_load_thread is not None and self._pool_load_thread.isRunning():
             return "⏳ 2-model: загрузка planner+analyst…"
@@ -194,12 +179,7 @@ class ResearchMixin:
         return "⏸ 2-model: ожидание запуска"
 
     def _update_pipeline_status(self) -> None:
-        """Обновляет индикатор пайплайна.
-
-        Пишет в `_pipeline_selectors` (новый виджет 9.3) и в
-        `pipeline_status_label` (для обратной совместимости, если виджет
-        не создан). Эмитит `pipeline_status_changed` для приборной панели.
-        """
+        """Обновляет индикатор пайплайна."""
         text = self._pipeline_status_label()
 
         # Старый pipeline_status_label (может отсутствовать).
@@ -207,7 +187,6 @@ class ResearchMixin:
         if old_label is not None:
             old_label.setText(text)
 
-        # Новый виджет-селектор (9.3).
         if self._pipeline_selectors is not None:
             if self._model_pool is not None and self._orchestrator is not None:
                 icon, color = "⚡", "#98c379"
@@ -226,12 +205,10 @@ class ResearchMixin:
                 tooltip = "Ожидание запуска"
             self._pipeline_selectors.set_state(icon, text, tooltip, color)
 
-        # Приборная панель.
         if self._dashboard is not None:
-            self._sync_dashboard()  # type: ignore[attr-defined]
+            self._sync_dashboard()
 
-        # Сигнал наружу (MainWindow).
-        self.pipeline_status_changed.emit(text)  # type: ignore[attr-defined]
+        self.pipeline_status_changed.emit(text)
 
     def _pipeline_tooltip(self) -> str:
         """Подробности о загруженных planner/analyst для tooltip."""
@@ -248,10 +225,6 @@ class ResearchMixin:
             )
         except Exception:
             return ""
-
-    # ------------------------------------------------------------------
-    # Orchestrator lifecycle
-    # ------------------------------------------------------------------
 
     def _ensure_orchestrator(self) -> None:
         """Ленивая загрузка двух моделей + Orchestrator (в фоне).
@@ -276,12 +249,18 @@ class ResearchMixin:
             return
 
         from ui.chat.threads import _ModelPoolLoadThread
+        from ui.task_manager import TaskManager
 
         self._pool_load_thread = _ModelPoolLoadThread()
         self._pool_load_thread.progress.connect(self._on_pool_progress)
         self._pool_load_thread.finished.connect(self._on_pool_loaded)
         self._pool_load_thread.error.connect(self._on_pool_error)
-        self._pool_load_thread.start()
+        # 2.3: парк моделей тоже грузит Llama() — только по одному.
+        TaskManager.instance().submit(
+            self._pool_load_thread,
+            key="pool_load",
+            exclusive=True,
+        )
         self.status_label.setText("⏳ Загрузка двух моделей (3B GPU + 7B CPU)…")
         self._update_pipeline_status()
 
@@ -301,8 +280,10 @@ class ResearchMixin:
         if self._model_pool is not None:
             try:
                 loop = asyncio.new_event_loop()
-                loop.run_until_complete(self._model_pool.aclose())
-                loop.close()
+                try:
+                    loop.run_until_complete(self._model_pool.aclose())
+                finally:
+                    loop.close()
             except Exception:
                 logger.debug("ModelPool.aclose failed", exc_info=True)
 
@@ -310,21 +291,49 @@ class ResearchMixin:
         self._orchestrator = None
         self._pool_load_failed = False
         self._update_pipeline_status()
+        self._update_load_button()
         logger.info("SLM pipeline сброшен — будет пересоздан при следующем запросе")
 
     @Slot(object)
     def _on_pool_loaded(self, pool: ModelPool | None) -> None:
-        """Колбэк загрузки пула (в GUI-потоке)."""
+        """Колбэк загрузки пула (в GUI-потоке).
+
+        Валидирует обязательные роли: без planner+analyst Orchestrator
+        упадёт на runtime_ctx(ANALYST) посреди запроса. Непригодный пул
+        закрываем — иначе веса останутся в RAM/VRAM.
+        """
+        import asyncio
+
         if pool is None:
             self._on_pool_error("ModelPool вернул None")
             return
 
-        intel_cache_dir: Path | None = None
-        if self.project_root:
-            intel_cache_dir = Path(self.project_root) / ".ollidesk" / "graph"
-            intel_cache_dir.mkdir(parents=True, exist_ok=True)
+        loaded = set(pool.loaded_roles())
+        required = {Role.PLANNER, Role.ANALYST}
+        if not required.issubset(loaded):
+            try:
+                loop = asyncio.new_event_loop()
+                try:
+                    loop.run_until_complete(pool.aclose())
+                finally:
+                    loop.close()
+            except Exception:
+                logger.debug("aclose непригодного пула упал", exc_info=True)
+            self._on_pool_error(
+                "нет обязательных ролей: "
+                + ", ".join(sorted(r.value for r in required - loaded))
+                + " (загружены: "
+                + (", ".join(sorted(r.value for r in loaded)) or "ничего")
+                + ")"
+            )
+            return
 
         try:
+            intel_cache_dir: Path | None = None
+            if self.project_root:
+                intel_cache_dir = Path(self.project_root) / ".ollidesk" / "graph"
+                intel_cache_dir.mkdir(parents=True, exist_ok=True)
+
             self._model_pool = pool
             self._orchestrator = Orchestrator(
                 pool=pool,
@@ -332,13 +341,24 @@ class ResearchMixin:
                 vector_store=self.vector_store,
                 counter=ApproxCounter(),
             )
-            logger.info(f"Orchestrator готов: planner+analyst загружены, intel_cache={intel_cache_dir}")
-            self.status_label.setText("✅ Двухмодельный пайплайн готов")
+            self._pool_load_failed = False
+
+            logger.info(
+                f"Orchestrator готов: "
+                f"{', '.join(sorted(r.value for r in pool.loaded_roles()))}, "
+                f"intel_cache={intel_cache_dir}"
+            )
+            self.status_label.setText("✅ Пайплайн готов (planner + analyst)")
             self._update_pipeline_status()
-            # Обновляем селекторы Planner/Analyst (могли измениться id).
-            refresh = getattr(self, "refresh_pipeline_selectors", None)
-            if callable(refresh):
-                refresh()
+            self._update_load_button()
+
+            if self._pipeline_selectors is not None:
+                self._pipeline_selectors.update_from_pool(pool)
+
+            if getattr(self, "_pending_send_text", None):
+                from PySide6.QtCore import QTimer
+
+                QTimer.singleShot(0, self._resume_pending_send)
         except Exception as e:
             logger.exception("Не удалось создать Orchestrator")
             self._on_pool_error(f"Orchestrator init: {e}")
@@ -346,50 +366,59 @@ class ResearchMixin:
     @Slot(str)
     def _on_pool_error(self, error_msg: str) -> None:
         """Ошибка загрузки пайплайна (в GUI-потоке)."""
+        import asyncio
+
         logger.warning(f"ModelPool/Orchestrator недоступен: {error_msg}")
         self._pool_load_failed = True
         self._orchestrator = None
-        self._model_pool = None
+        if self._model_pool is not None:
+            pool = self._model_pool
+            self._model_pool = None
+            try:
+                loop = asyncio.new_event_loop()
+                try:
+                    loop.run_until_complete(pool.aclose())
+                finally:
+                    loop.close()
+            except Exception:
+                logger.debug("aclose пула после ошибки упал", exc_info=True)
         self.status_label.setText(f"⚠️ Оркестратор недоступен (ReAct продолжит работу): {error_msg[:100]}")
         self._update_pipeline_status()
+        self._update_load_button()
+        # Отложенный запрос не должен «зависнуть»: пробуем одиночную модель.
+        if getattr(self, "_pending_send_text", None) and not self._slm_loading:
+            self.load_slm_now()
 
     @Slot(object)
     def _on_orchestrator_result(self, result: RunResult) -> None:
         """Обрабатывает полный RunResult: ответ + схема + evidence.
 
-        Вызывается из AgentChatThread после `chunk_received` с полным
-        текстом ответа. Здесь добавляем диаграмму и краткую сводку
-        evidence, затем cleanup.
+        Вызывается из AgentChatThread. Здесь добавляем диаграмму и
+        краткую сводку evidence/coding-флоу, затем cleanup.
         """
         from agents.ollama_client import ChatMessage
         from ui.chat.message_item import ChatDiagramItem
 
         try:
-            if self._last_assistant_widget is not None:  # type: ignore[attr-defined]
-                self._last_assistant_widget.finalize()  # type: ignore[attr-defined]
-
-            # Сохраняем assistant-сообщение в историю.
             if result.answer:
-                assistant_message = ChatMessage(role="assistant", content=result.answer)
-                self._messages.append(assistant_message)  # type: ignore[attr-defined]
-                if self._session_id:  # type: ignore[attr-defined]
-                    self.session_store.save_message(  # type: ignore[attr-defined]
-                        self._session_id,
-                        assistant_message,  # type: ignore[attr-defined]
-                    )
+                assistant_message = ChatMessage(
+                    role="assistant",
+                    parts=[TextPart(text=result.answer)],
+                )
+                self._messages.append(assistant_message)
+                if self._session_id:
+                    self.session_store.save_message(self._session_id, assistant_message)
 
-            # Диаграмма компонентов.
             if result.ascii_diagram or result.mermaid_diagram:
                 diagram_item = ChatDiagramItem(
                     result.ascii_diagram or "",
                     result.mermaid_diagram or "",
                 )
-                self.scroll_layout.insertWidget(  # type: ignore[attr-defined]
-                    self.scroll_layout.count() - 1,  # type: ignore[attr-defined]
+                self.scroll_layout.insertWidget(
+                    self.scroll_layout.count() - 1,
                     diagram_item,
                 )
 
-            # Evidence pack — короткая строка.
             if result.evidence_ids:
                 verify_mark = "✅" if result.verify_ok else "⚠️"
                 critique_mark = "✅" if result.critique_ok else "⚠️"
@@ -401,41 +430,83 @@ class ResearchMixin:
                 )
                 if unsupported:
                     summary += f" · без доказательств: {unsupported}"
-                self._add_message("system", summary)  # type: ignore[attr-defined]
+                self._add_message("system", summary)
 
-            QTimer.singleShot(0, self._scroll_to_bottom)  # type: ignore[attr-defined]
+            if result.coding_flow:
+                tests_ok = result.tests_failed == 0 and result.tests_errors == 0
+                icon = "✅" if tests_ok else "❌"
+                summary = f"{icon} Coding: {result.tests_passed} passed"
+                if result.tests_failed:
+                    summary += f", {result.tests_failed} failed"
+                if result.tests_errors:
+                    summary += f", {result.tests_errors} errors"
+                summary += f" · итераций: {result.iterations}"
+                if result.patches:
+                    applied_ok = sum(1 for p in result.patches if p.get("status") == "ok")
+                    summary += f" · патчей: {applied_ok}/{len(result.patches)}"
+                self._add_message("system", summary)
+
+                failed_patches = [p for p in result.patches if p.get("status") == "error"]
+                if failed_patches:
+                    lines = ["⚠️ Не применены патчи:"]
+                    for p in failed_patches:
+                        lines.append(f"  • {p.get('path', '?')}: {p.get('error', '')}")
+                    self._add_message("system", "\n".join(lines))
+
+            QTimer.singleShot(0, self._scroll_to_bottom)
         except Exception:
             logger.exception("_on_orchestrator_result failed")
         finally:
-            self._reset_send_button()  # type: ignore[attr-defined]
-            self._current_assistant_content = ""  # type: ignore[attr-defined]
-            self._current_thinking_content = ""  # type: ignore[attr-defined]
-            self._last_assistant_widget = None  # type: ignore[attr-defined]
-            self._current_thought_stream = None
+            self._reset_send_button()
+            self._current_assistant_parts = []
+            self._current_assistant_text = ""
+            self._current_assistant_reasoning = ""
+            self._last_assistant_widget = None
             self._pending_final_answer = ""
             self._last_research_summary = None
             self._research_mode_active = False
             self.status_label.setText("Готов к работе")
 
+    def _get_role_name(self, role: Role) -> str:
+        """Возвращает красивое имя роли с размером модели (например, Planner 3B)."""
+        if self._model_pool is not None:
+            try:
+                spec = self._model_pool.spec(role)
+                # Ищем размер модели в ID (например, qwen2.5-14b-instruct-q4_k_m -> 14B)
+                import re
+
+                match = re.search(r'(\d+(?:\.\d+)?[bBmM])', spec.model_id)
+                size = f" {match.group(1).upper()}" if match else ""
+                role_ru = "Planner" if role == Role.PLANNER else "Analyst"
+                return f"{role_ru}{size}"
+            except Exception:
+                pass
+        return "Planner" if role == Role.PLANNER else "Analyst"
+
     @Slot(str, dict)
     def _on_orchestrator_event(self, kind: str, data: dict) -> None:
-        """Пробрасывает событие Orchestrator'а в UI (статус + thought)."""
+        """Пробрасывает событие Orchestrator'а в UI с реальными именами моделей."""
+        planner_name = self._get_role_name(Role.PLANNER)
+        analyst_name = self._get_role_name(Role.ANALYST)
+
         if kind == "classify":
-            self.status_label.setText("🧠 Классификация…")
+            self.status_label.setText(f"🧠 {planner_name}: Классификация…")
         elif kind == "plan":
             task = data.get("task", "?")
             files = data.get("files", 0)
             deep = data.get("deep", False)
-            self.status_label.setText(f"📋 План: {task}, файлов={files}" + (" (deep)" if deep else ""))
+            self.status_label.setText(
+                f"📋 {planner_name}: План [{task}], файлов={files}" + (" (deep)" if deep else "")
+            )
         elif kind == "coverage":
             val = float(data.get("value", 0.0))
             self.status_label.setText(f"📊 Покрытие: {val:.0%}")
         elif kind == "synthesize":
-            self.status_label.setText("✍️ Синтез (7B CPU)…")
+            self.status_label.setText(f"✍️ {analyst_name}: Синтез ответа (это может занять время)…")
         elif kind == "regen":
-            self.status_label.setText(f"🔄 Регенерация: {str(data.get('reason', ''))[:80]}")
+            self.status_label.setText(f"🔄 {analyst_name}: Регенерация ({str(data.get('reason', ''))[:80]})")
         elif kind == "fallback":
-            self._add_message(  # type: ignore[attr-defined]
+            self._add_message(
                 "system",
                 f"⚠️ Оркестратор упал, использую старый ReAct: {data.get('reason', '')[:120]}",
             )
