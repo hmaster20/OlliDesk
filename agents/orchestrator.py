@@ -477,7 +477,9 @@ class Orchestrator:
             model="",
             messages=messages,
             stream=True,
-            op_type="synthesis" if op == OpType.SYNTHESIS else "plan",
+            # [4.6.B] Каждая операция получает свой op_type: classify/plan — 0.0,
+            # synthesis/regen — 0.35. Ранее REGEN уходил как plan (0.0).
+            op_type=op.value,
         ):
             if chunk.content:
                 res_parts.append(chunk.content)

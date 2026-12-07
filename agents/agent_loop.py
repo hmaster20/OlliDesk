@@ -967,6 +967,9 @@ class AgentLoop:
                 messages=messages,
                 tools=None,
                 stream=True,
+                # [4.6.B] Финальный синтез — «живая» температура (0.35),
+                # а не дефолтный 0.0 как у tool_call.
+                op_type="synthesis",
             )
             async for chunk in stream:
                 # [4.8.E] Границы стрима: до первого delta.
@@ -1961,7 +1964,14 @@ class AgentLoop:
 
         try:
             regen_text = ""
-            stream = self.client.chat(model=self.model, messages=messages, tools=None, stream=True)
+            stream = self.client.chat(
+                model=self.model,
+                messages=messages,
+                tools=None,
+                stream=True,
+                # [4.6.B] Регенерация после verifier-fail — температура regen.
+                op_type="regen",
+            )
             async for chunk in stream:
                 if self.client.is_cancelled:
                     return final_text

@@ -20,8 +20,7 @@ class _NoopClient:
     def is_cancelled(self):
         return False
 
-    async def chat(self, model, messages, tools=None, stream=True):
-        # Сохраняем system-промпт для проверки.
+    async def chat(self, model, messages, tools=None, stream=True, **kwargs):
         if messages and messages[0].role == "system":
             self.seen_system.append(messages[0].content)
         yield ChatChunk(part=TextPart(text="ok"), event_type="delta", done=False)

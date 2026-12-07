@@ -235,7 +235,7 @@ gpt-oss: harmony-каналы (`<|channel|>…to=functions…<|message|>`).
       Альтернатива — «полный перезаход как `File → Open Project`». Решение за
       пользователем; менять не обязательно, но зафиксировать в `.ollidesk/rules.md`.
 
-### 4.6.B Temperature для PLAN/AGENT — `[~]`
+### 4.6.B Temperature для PLAN/AGENT — `[x]`
 
 **Сделано:** `_TEMPERATURE_BY_OP` в `LocalLLMClient` умеет давать 0.0 для
 `tool_call`/`plan`/`classify`/`critique`, 0.35 для `synthesis`/`regen`.
@@ -243,12 +243,11 @@ gpt-oss: harmony-каналы (`<|channel|>…to=functions…<|message|>`).
 **Сделано (дополнение)**: `AgentLoop.run` УЖЕ передаёт
 `op_type="tool_call" if tools_to_send else "synthesis"`.
 
-- [ ] Остаток: `op_type` не передаётся в `_final_call_no_tools` и в regen-ветке
-      `_verify_and_maybe_regen` — там срабатывает `_DEFAULT_TEMPERATURE = 0.0`, то есть
-      именно финальный синтез и регенерация остаются «сухими». Передать `synthesis` и `regen`.
-- [ ] `Orchestrator._gen` маппит `OpType.REGEN` в `op_type="plan"` (0.0) — регенерация
-      после verifier-fail идёт при температуре плана. Маппинг: SYNTHESIS→synthesis,
-      REGEN→regen, CLASSIFY→classify, PLAN→plan, CRITIQUE→critique.
+- [x] `_final_call_no_tools` передаёт `op_type="synthesis"`, а regen-ветка
+      `_verify_and_maybe_regen` — `op_type="regen"`. Раньше там срабатывал
+      `_DEFAULT_TEMPERATURE = 0.0`, то есть финальный синтез и регенерация оставались «сухими».
+- [x] `Orchestrator._gen` передаёт `op_type=op.value` — SYNTHESIS→synthesis, REGEN→regen,
+      CLASSIFY→classify, PLAN→plan, CRITIQUE→critique. Раньше REGEN уходил как plan (0.0).
       Тест: `tests/agents/test_op_type.py` — правильный `op_type` во всех четырёх путях
       (итерация с tools, forced synthesis, regen в AgentLoop, regen в Orchestrator).
       Адаптивный `max_tokens` — вынесен в 4.6.E (единый владелец), здесь не дублируется.

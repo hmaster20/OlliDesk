@@ -23,7 +23,7 @@ class _ScriptedClient:
     def is_cancelled(self):
         return False
 
-    async def chat(self, model, messages, tools=None, stream=True):
+    async def chat(self, model, messages, tools=None, stream=True, **kwargs):
         if messages and messages[0].role == "system":
             self.seen_system.append(messages[0].content)
         self.calls += 1

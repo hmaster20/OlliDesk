@@ -138,7 +138,7 @@ class _RecordingClient:
     def is_cancelled(self) -> bool:
         return False
 
-    async def chat(self, model, messages, tools=None, stream=True):
+    async def chat(self, model, messages, tools=None, stream=True, **kwargs):
         self.seen = messages
         yield ChatChunk(content="ok", done=True)
 

@@ -22,7 +22,7 @@ class _NoopClient:
     def is_cancelled(self):
         return False
 
-    async def chat(self, model, messages, tools=None, stream=True):
+    async def chat(self, model, messages, tools=None, stream=True, **kwargs):
         self.calls += 1
         yield ChatChunk(part=TextPart(text=self._text), event_type="delta", done=False)
         yield ChatChunk(event_type="end", done=True, finish_reason="stop")
