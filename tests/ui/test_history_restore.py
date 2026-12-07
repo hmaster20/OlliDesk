@@ -58,7 +58,7 @@ def test_load_history_restores_parts(panel):
     widgets = panel.findChildren(ChatMessageItem)
     assert widgets
     w = widgets[0]
-    assert w._reasoning_widget is not None
+    assert w._reasoning_panel is not None
     assert w._text_widget is not None
     assert len(w._tool_cards) == 1
 
