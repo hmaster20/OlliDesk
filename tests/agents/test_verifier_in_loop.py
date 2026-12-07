@@ -82,7 +82,9 @@ class TestVerifierInLoop:
         """Первый ответ содержит невалидный путь — verifier регенерирует."""
         client = _ScriptedClient(
             [
-                "В файле ghost/missing.py есть функция Foo.",  # содержит ghost
+                # >80 символов и содержит ghost — verifier должен сработать.
+                "В файле ghost/missing.py есть функция Foo, которая делает много полезного "
+                "и описана в документации проекта.",
                 "Ответ без вымышленных путей.",  # второй ответ
             ]
         )
@@ -92,7 +94,8 @@ class TestVerifierInLoop:
             model="m",
         )
         ctx = AgentContext(
-            mode=AgentMode.CHAT,
+            # [10.4] В обычном CHAT verifier не запускается — нужен AGENT/PLAN.
+            mode=AgentMode.AGENT,
             project_map=("Структура проекта:\n  src/\n    main.py\n  tests/\n    test_main.py\n"),
         )
         result = await loop.run(

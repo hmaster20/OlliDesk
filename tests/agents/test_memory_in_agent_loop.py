@@ -70,6 +70,8 @@ class TestMemoryInPrompt:
             ctx = AgentContext(
                 project_name="myproj",
                 project_root="myproj",
+                # Запрос для recall собирается из project_name + extra_rules.
+                extra_rules="parser bug",
                 memory_service=svc,
             )
             prompt = _build_system_prompt(ctx)
@@ -131,6 +133,8 @@ class TestMemoryInAgentLoopRun:
                 project_name="proj",
                 project_root="proj",
                 mode=AgentMode.CHAT,
+                # Запрос для recall собирается из project_name + extra_rules.
+                extra_rules="important past work",
                 memory_service=svc,
             )
             await loop.run(

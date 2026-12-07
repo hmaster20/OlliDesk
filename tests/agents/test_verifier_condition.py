@@ -86,7 +86,11 @@ class TestVerifierCondition:
     @pytest.mark.asyncio
     async def test_agent_triggers_verifier(self) -> None:
         """AGENT с невалидным путём — verifier → регенерация."""
-        client = _NoopClient("В файле ghost/missing.py есть функция FooBarBaz.")
+        client = _NoopClient(
+            # >80 символов: короткие ответы verifier пропускает.
+            "В файле ghost/missing.py есть функция FooBarBaz, которая делает много полезного "
+            "и описана в документации проекта."
+        )
         loop = AgentLoop(
             client=cast(LLMBackend, client),
             registry=cast(ToolRegistry, _FakeRegistry()),
