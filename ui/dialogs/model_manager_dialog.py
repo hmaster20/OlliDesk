@@ -118,7 +118,8 @@ class ModelManagerDialog(QDialog):
             resp = httpx.get(f"{self.ollama_url}/api/tags", timeout=5)
             if resp.status_code == 200:
                 data = resp.json()
-                ollama_models = [m["name"] for m in data.get("models", [])]
+                # [4.6.C] digest — чтобы реестр заметил обновление модели.
+                ollama_models = {m["name"]: m.get("digest", "") for m in data.get("models", [])}
                 self.registry.sync_with_ollama(ollama_models)
                 self.populate_table()
                 QMessageBox.information(

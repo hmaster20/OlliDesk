@@ -10,7 +10,7 @@ from datetime import datetime
 
 import yaml
 from loguru import logger
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, ConfigDict, Field
 
 from core.utils import get_app_data_dir
 
@@ -18,12 +18,18 @@ from core.utils import get_app_data_dir
 class ModelInfo(BaseModel):
     """Информация о модели в реестре."""
 
+    # [4.6.C] Поле `model_digest` не должно триггерить protected-namespace pydantic.
+    model_config = ConfigDict(protected_namespaces=())
+
     name: str
     description: str = "Пользовательская модель. Отредактируйте описание в model_registry.yaml"
     recommended_modes: list[str] = Field(default_factory=lambda: ["chat"])
     supports_tools: bool | None = None
     last_checked: str | None = None
     is_local: bool = False
+    # [4.6.C] digest из GET /api/tags. По нему понимаем, что `ollama pull`
+    # обновил модель и старые supports_tools/last_checked больше не валидны.
+    model_digest: str = ""
 
 
 class ModelRegistry:
@@ -126,18 +132,48 @@ class ModelRegistry:
         except Exception as e:
             logger.error(f"Ошибка сохранения model_registry.yaml: {e}")
 
-    def sync_with_ollama(self, ollama_model_names: list[str]) -> None:
+    def sync_with_ollama(self, ollama_models: list[str] | dict[str, str]) -> None:
         """Обновляет флаг is_local и добавляет неизвестные Ollama-модели.
 
         Вызывается только при реальном подключении к Ollama. Если реестр
         пуст (Ollama была выключена на старте и включена в этой сессии) —
         сначала подгружаем справочник, чтобы модели получили описания.
+
+        [4.6.C] Принимает ``dict[name, digest]`` (предпочтительно) или
+        список имён (legacy). Если digest модели изменился — значит
+        ``ollama pull`` поставил новую версию, и закэшированные
+        ``supports_tools``/``last_checked`` невалидны: сбрасываем их,
+        чтобы UI не показывал устаревшее «tools поддержаны».
+
+        Args:
+            ollama_models: Список имён или словарь ``имя → digest``.
         """
+        if isinstance(ollama_models, dict):
+            digests = dict(ollama_models)
+            ollama_set = set(digests)
+        else:
+            digests = {}
+            ollama_set = set(ollama_models)
+
         if not self.models:
             self._load_or_create()
-        ollama_set = set(ollama_model_names)
-        for key in self.models:
-            self.models[key].is_local = key in ollama_set
+
+        for key, info in self.models.items():
+            info.is_local = key in ollama_set
+            new_digest = digests.get(key, "")
+            # Пустой digest (legacy-вызов списком) не трогает сохранённый:
+            # иначе первый же sync стирал бы кэш проверки tools.
+            if not new_digest:
+                continue
+            if info.model_digest and info.model_digest != new_digest:
+                logger.info(
+                    f"Модель {key} обновилась (digest {info.model_digest[:12]}… → "
+                    f"{new_digest[:12]}…) — сбрасываю кэш tools"
+                )
+                info.supports_tools = None
+                info.last_checked = None
+            info.model_digest = new_digest
+
         for name in ollama_set:
             if name not in self.models:
                 self.models[name] = ModelInfo(
@@ -146,6 +182,7 @@ class ModelRegistry:
                     recommended_modes=["chat"],
                     supports_tools=None,
                     is_local=True,
+                    model_digest=digests.get(name, ""),
                 )
         self.save()
 

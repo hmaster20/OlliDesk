@@ -238,7 +238,9 @@ class OllamaController(QObject):
             return
         logger.info(f"Ollama: подключён, моделей={len(self._available_models)}")
         try:
-            self._registry.sync_with_ollama(self._available_models)
+            # [4.6.C] Отдаём digest'ы: реестр сбросит кэш tools после `ollama pull`.
+            digests = getattr(self._check_thread, "model_digests", {}) or {}
+            self._registry.sync_with_ollama({name: digests.get(name, "") for name in self._available_models})
         except Exception as e:
             logger.warning(f"sync_with_ollama failed: {e}")
         self.models_synced.emit(list(self._available_models))

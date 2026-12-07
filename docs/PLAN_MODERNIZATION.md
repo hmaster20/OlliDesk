@@ -252,14 +252,15 @@ gpt-oss: harmony-каналы (`<|channel|>…to=functions…<|message|>`).
       (итерация с tools, forced synthesis, regen в AgentLoop, regen в Orchestrator).
       Адаптивный `max_tokens` — вынесен в 4.6.E (единый владелец), здесь не дублируется.
 
-### 4.6.C `model_digest` в `ModelInfo` — `[ ]`
+### 4.6.C `model_digest` в `ModelInfo` — `[x]`
 
-- [ ] **`core/model_registry.py::ModelInfo`** — добавить `model_digest: str = ""`.
-      `ModelRegistry.sync_with_ollama` сравнивает `digest` из `GET /api/tags` с сохранённым
-      и сбрасывает `supports_tools`/`last_checked` в `None`, если хэш изменился (модель
-      переехала на новую версию — старые данные `supports_tools` невалидны). Иначе после
-      `ollama pull qwen2.5-coder:7b` UI может показывать «tools поддержаны», хотя на деле
-      модель могла потерять поддержку или наоборот.
+- [x] **`core/model_registry.py::ModelInfo`** — добавлено `model_digest: str = ""`.
+      `ModelRegistry.sync_with_ollama` принимает `dict[name, digest]` (или список имён для
+      совместимости) и сравнивает `digest` из `GET /api/tags` с сохранённым: при изменении
+      сбрасывает `supports_tools`/`last_checked` в `None` (модель переехала на новую версию —
+      старые данные невалидны). Пустой digest у legacy-записи только фиксируется, не стирая
+      закэшированные дефолты. `_OllamaCheckThread` собирает digest'ы, `OllamaController` и
+      `ModelManagerDialog.sync_models` передают их в реестр. Тест: `tests/core/test_model_registry.py`.
 
 ### 4.6.D Удалить мёртвый код — `[~]`
 

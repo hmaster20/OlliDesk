@@ -598,6 +598,9 @@ class _OllamaCheckThread(QThread):
     def __init__(self, client: OllamaClient):
         super().__init__()
         self.client = client
+        # [4.6.C] digest по имени модели — чтобы реестр сбрасывал кэш tools,
+        # когда `ollama pull` обновил модель. Заполняется в run().
+        self.model_digests: dict[str, str] = {}
 
     def run(self):
         try:
@@ -609,6 +612,7 @@ class _OllamaCheckThread(QThread):
                     try:
                         raw = loop.run_until_complete(self.client.list_models())
                         models = [m.name for m in raw]
+                        self.model_digests = {m.name: m.digest for m in raw if m.digest}
                     except Exception as e:
                         logger.debug(f"list_models failed: {e}")
                 self.result.emit(ok)
