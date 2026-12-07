@@ -231,8 +231,6 @@ def _short(n: GraphNode) -> str:
     name = n.name
     if n.kind == "file":
         return name
-    if "::" in n.qualified_name if hasattr(n, "qualified_name") else False:
-        pass
     return (name[:24] + "…") if len(name) > 25 else name
 
 
@@ -328,7 +326,3 @@ def _mid(nid: str) -> str:
     import hashlib
 
     return "N" + hashlib.md5(nid.encode()).hexdigest()[:6]
-
-
-def _esc(s: str) -> str:
-    return s.replace('"', "'").replace("<", "(").replace(">", ")").replace("{", "(").replace("}", ")")

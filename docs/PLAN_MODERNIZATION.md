@@ -262,29 +262,29 @@ gpt-oss: harmony-каналы (`<|channel|>…to=functions…<|message|>`).
       закэшированные дефолты. `_OllamaCheckThread` собирает digest'ы, `OllamaController` и
       `ModelManagerDialog.sync_models` передают их в реестр. Тест: `tests/core/test_model_registry.py`.
 
-### 4.6.D Удалить мёртвый код — `[~]`
+### 4.6.D Удалить мёртвый код — `[x]`
 
 - [x] **`ui/dialogs/model_manager_dialog.py::PullThread`** — объединён с `_DownloadThread`
       в `ModelDownloadThread` (см. 2.3).
-- [~] **Закомментированные блоки** в `core/search_cache.py`, `fs/vector_store.py`, `main.py`
-      (в т.ч. закомментированный `_build_git_context` в `panel.py`) — почистить косметически.
-      ВНИМАНИЕ: `_OllamaCheckThread`, `_SLMLoadThread`, `_SLMDownloadThread` в `threads.py` —
-      ЖИВЫЕ классы, а не закомментированные блоки. Удалять их нельзя; чистка касается только
-      комментариев «было/стало» внутри них.
-- [ ] `AgentLoop.run`: блок обработки `budget.warning`/`budget.exceeded` продублирован
-      (два прохода с копией forced-synthesis для CHAT/PLAN). Второй не срабатывает из-за
-      флагов `*_emitted`, но это мёртвая ветка — удалить.
-- [ ] `agents/diagram.py::_short` — мёртвая строка `if "::" in … else False: pass`;
-      `_esc` не используется. Удалить.
-      4.6.E Единый контур output-бюджета (`max_tokens`) — `[ ]`
-      Единственный владелец темы «адаптивный max_tokens» (в 4.6.B и 11.7 — только ссылки).
-      Проблема: размер ответа задаётся в четырёх несогласованных местах:
-      `core/budget.OUTPUT_RESERVE` (резерв для расчёта ВХОДНОГО бюджета, SYNTHESIS=1100),
-      `AppConfig.slm.max_tokens` (1024) → `LocalLLMClient.max_tokens` (реальный cap генерации),
-      `ChatOptions.num_predict` (Ollama), `AgentContext.max_tokens` (4096, не используется).
-      Метода `Orchestrator._synthesize` нет — синтез идёт через `_gen(OpType.SYNTHESIS)`.
-      Поднять только cap → `_fit_messages`/`plan_budget` не урежут промпт под окно →
-      переполнение; поднять только reserve → ответы по-прежнему обрежутся на 1024.
+- [x] **Закомментированные блоки** в `core/search_cache.py`, `fs/vector_store.py`, `main.py`
+      (в т.ч. закомментированный `_build_git_context` в `panel.py`) — проверено: закомментированного
+      кода не осталось (только поясняющие комментарии). `_OllamaCheckThread`, `_SLMLoadThread`,
+      `_SLMDownloadThread` в `threads.py` — живые классы, не тронуты.
+- [x] `AgentLoop.run`: дублирующий блок `budget.warning`/`budget.exceeded` удалён — остался
+      единственный проход (флаги `*_emitted` + forced-synthesis для CHAT/PLAN).
+- [x] `agents/diagram.py::_short` — удалена мёртвая строка `if "::" in … else False: pass`;
+      неиспользуемая `_esc` удалена.
+
+### 4.6.E Единый контур output-бюджета (`max_tokens`) — `[ ]`
+
+Единственный владелец темы «адаптивный max_tokens» (в 4.6.B и 11.7 — только ссылки).
+Проблема: размер ответа задаётся в четырёх несогласованных местах:
+`core/budget.OUTPUT_RESERVE` (резерв для расчёта ВХОДНОГО бюджета, SYNTHESIS=1100),
+`AppConfig.slm.max_tokens` (1024) → `LocalLLMClient.max_tokens` (реальный cap генерации),
+`ChatOptions.num_predict` (Ollama), `AgentContext.max_tokens` (4096, не используется).
+Метода `Orchestrator._synthesize` нет — синтез идёт через `_gen(OpType.SYNTHESIS)`.
+Поднять только cap → `_fit_messages`/`plan_budget` не урежут промпт под окно →
+переполнение; поднять только reserve → ответы по-прежнему обрежутся на 1024.
 - [ ] Один источник значений: `OUTPUT_CAP: dict[OpType, int]` рядом с `OUTPUT_RESERVE`
       (или пара значений в одной таблице), брать оба из одного места.
 - [ ] Проброс cap: `LocalLLMClient.chat` / `OllamaClient.chat` берут cap по `op_type`

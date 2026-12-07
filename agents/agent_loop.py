@@ -1318,49 +1318,6 @@ class AgentLoop:
                             )
                             return final_text or current_text
 
-                    # [2.10] Сигнал о бюджете — один раз на переход.
-                    status = soft_budget.status()
-                    if status == BudgetStatus.WARNING and not soft_budget.warning_emitted:
-                        soft_budget.warning_emitted = True
-                        if on_budget_warning is not None:
-                            await on_budget_warning(soft_budget.snapshot())
-                    elif status == BudgetStatus.EXCEEDED and not soft_budget.exceeded_emitted:
-                        soft_budget.exceeded_emitted = True
-                        if on_budget_exceeded is not None:
-                            await on_budget_exceeded(soft_budget.snapshot())
-                        # CHAT/PLAN: бюджет жёсткий — форсируем финал.
-                        # AGENT: только сигнал, продолжаем.
-                        if context.mode in (AgentMode.CHAT, AgentMode.PLAN):
-                            if current_text:
-                                messages.append(ChatMessage(role="assistant", content=current_text))
-                            if (
-                                split_thoughts
-                                and on_final_answer_started is not None
-                                and not final_started_emitted
-                            ):
-                                final_started_emitted = True
-                                await on_final_answer_started()
-                            final_text = await self._final_call_no_tools(
-                                messages,
-                                context,
-                                on_token,
-                                on_thinking,
-                                on_status,
-                                reason="бюджет исчерпан",
-                                on_text_delta=on_text_delta,
-                                on_reasoning_delta=on_reasoning_delta,
-                                on_stream_start=on_stream_start,
-                                on_stream_end=on_stream_end,
-                            )
-                            self._finalize(
-                                research_mode,
-                                state,
-                                context,
-                                finish_reason="budget.exceeded",
-                                soft_budget=soft_budget,
-                            )
-                            return final_text or current_text
-
                 if self.client.is_cancelled:
                     logger.info("Запрос отменён пользователем")
                     self._finalize(
