@@ -33,6 +33,7 @@ from PySide6.QtWidgets import (
 from agents.agent_loop import AgentContext
 from agents.context_loader import load_agents_context
 from agents.hypotheses import HypothesisStore
+from agents.intent_router import Intent, IntentResult, classify_intent
 from agents.investigation import is_research_question
 from agents.model_pool import Role
 from agents.model_router import BackendType, ModelRouter
@@ -267,6 +268,8 @@ class ChatPanel(QWidget, BackendsMixin, ResearchMixin, OllamaModelsMixin):
         self._last_research_summary: dict | None = None
         # [12.2] Текст запроса, ожидающего ленивой загрузки SLM.
         self._pending_send_text: str | None = None
+        # [4.7.I] Фокус на объяснение для следующего запроса (Clarify).
+        self._intent_focus: str = ""
 
         self._generating = False
         self._last_run_params: dict | None = None  # для кнопки «Продолжить»
@@ -1577,6 +1580,7 @@ class ChatPanel(QWidget, BackendsMixin, ResearchMixin, OllamaModelsMixin):
         self._current_assistant_parts = []
         self._current_assistant_text = ""
         self._current_assistant_reasoning = ""
+        self._intent_focus = ""
         self.input_edit.clear()
         self.input_edit.setFocus()
 
@@ -1593,6 +1597,16 @@ class ChatPanel(QWidget, BackendsMixin, ResearchMixin, OllamaModelsMixin):
         if parsed is not None:
             self._handle_path_command(*parsed)
             return
+
+        # [4.7.I] Fast-path: короткие «спасибо/понял» не гоняем через LLM,
+        # а для «объясни/почему» добавляем фокус на объяснение.
+        intent = classify_intent(text)
+        if intent.intent is Intent.CLOSE:
+            self._handle_close_intent(text, intent.reply, intent)
+            return
+        if intent.intent is Intent.CLARIFY:
+            self._intent_focus = intent.hint
+            self._emit_intent_event(intent, text)
 
         # [12.2] Ленивая загрузка: модель не в памяти → придерживаем запрос,
         # поднимаем модель и продолжим после `_on_slm_loaded`.
@@ -1650,6 +1664,45 @@ class ChatPanel(QWidget, BackendsMixin, ResearchMixin, OllamaModelsMixin):
             self._start_chat(text)
         else:
             self._start_agent(text, mode)
+
+    def _emit_intent_event(self, intent: IntentResult, text: str) -> None:
+        """[4.7.I] Логирует срабатывание fast-path в EventBus."""
+        emit_event(
+            EventKind.INTENT_ROUTER_FAST_PATH.value,
+            {
+                "intent": intent.intent.value,
+                "text_chars": len(text.strip()),
+                "llm_call_skipped": intent.intent is Intent.CLOSE,
+            },
+        )
+
+    def _handle_close_intent(self, text: str, reply: str, intent: IntentResult) -> None:
+        """[4.7.I] Отвечает на короткую реплику без LLM и сохраняет диалог.
+
+        Создаёт сессию (если её нет), пишет обе реплики в историю и UI,
+        но НЕ трогает inbox и не поднимает модель.
+        """
+        self._create_session()
+        import hashlib
+
+        msg_id = hashlib.sha1(f"{self._session_id or ''}|user|{text}".encode()).hexdigest()[:16]
+        if any(m.id == msg_id for m in self._messages):
+            logger.debug(f"Повтор user-сообщения {msg_id!r} — пропускаем дубль")
+            return
+
+        self._emit_intent_event(intent, text)
+        user_message = ChatMessage(id=msg_id, role="user", content=text)
+        self._messages.append(user_message)
+        if self._session_id:
+            self.session_store.save_message(self._session_id, user_message)
+        self._add_message("user", text)
+
+        assistant_message = ChatMessage(role="assistant", content=reply)
+        self._messages.append(assistant_message)
+        if self._session_id:
+            self.session_store.save_message(self._session_id, assistant_message)
+        self._add_message("assistant", reply)
+        self._set_activity_state("idle")
 
     def _start_web_search(self, query: str):
         if not query.strip():
@@ -1820,6 +1873,9 @@ class ChatPanel(QWidget, BackendsMixin, ResearchMixin, OllamaModelsMixin):
             else ""
         )
         combined = "\n\n".join(filter(None, [role_prompt, mode_prompt]))
+        # [4.7.I] Временный фокус от intent router (Clarify) — только на один запрос.
+        extra_rules = "\n\n".join(filter(None, [self._project_rules(), self._intent_focus]))
+        self._intent_focus = ""
         merged_rag = "\n\n".join(filter(None, [self._attached_context(), rag_context]))
         # Политика безопасности — прокидывается в инструменты
         # через AgentContext.security (run_shell_command, web_search).
@@ -1843,7 +1899,7 @@ class ChatPanel(QWidget, BackendsMixin, ResearchMixin, OllamaModelsMixin):
             search_cache=getattr(self, "search_cache", None),
             attached_files=self._attached_files if self._attached_files else None,
             hypotheses=self._hypotheses,
-            extra_rules=self._project_rules(),
+            extra_rules=extra_rules,
             security=security,
             memory_service=self._ensure_memory_service(),
             profile=self._profile,

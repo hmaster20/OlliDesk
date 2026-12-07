@@ -103,6 +103,9 @@ class EventKind(StrEnum):
     PERMISSIONS_OVERRIDDEN = "permissions.overridden"
     PERMISSIONS_RESET = "permissions.reset"
 
+    # --- 4.7.I: intent router (fast-path) ---
+    INTENT_ROUTER_FAST_PATH = "intent.router.fast_path"
+
     # --- Фаза 5 / 9.7: мультимодальность ---
     MEDIA_EXTRACTED = "media.extracted"
     MEDIA_ERROR = "media.error"
@@ -299,6 +302,17 @@ class InboxDeliveredPayload(TypedDict):
 class InboxFailedPayload(TypedDict):
     id: str
     error: str
+
+
+# ---------------------------------------------------------------------------
+# 4.7.I: intent router (fast-path)
+# ---------------------------------------------------------------------------
+
+
+class IntentRouterFastPathPayload(TypedDict):
+    intent: str  # "close" | "clarify"
+    text_chars: int
+    llm_call_skipped: bool
 
 
 def args_hash(args: dict) -> str:
