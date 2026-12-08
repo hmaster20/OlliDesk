@@ -29,6 +29,7 @@ import httpx
 from loguru import logger
 
 from core.config import SearchConfig
+from core.security import assert_outbound_allowed
 
 
 class SearchProviderError(Exception):
@@ -82,6 +83,8 @@ class SearXNGProvider:
 
     async def search(self, query: str, num: int = 10) -> list[SearchResult]:
         url = f"{self.base_url}/search"
+        # 11.6: allowlist-гард работает и без глобального патча сокета.
+        assert_outbound_allowed(url)
         try:
             async with httpx.AsyncClient(
                 timeout=self.timeout_s,
@@ -143,6 +146,7 @@ class OpenSERPProvider:
     async def search(self, query: str, num: int = 10) -> list[SearchResult]:
         # OpenSERP API: GET /google/search?text=<q>&limit=<n>
         url = f"{self.base_url}/google/search"
+        assert_outbound_allowed(url)
         try:
             async with httpx.AsyncClient(
                 timeout=self.timeout_s,
@@ -209,6 +213,7 @@ class YandexSearchAPIProvider:
 
     async def search(self, query: str, num: int = 10) -> list[SearchResult]:
         url = "https://searchapi.api.cloud.yandex.net/v2/web/search"
+        assert_outbound_allowed(url)
         headers = {
             "Authorization": f"Api-Key {self.api_key}",
             "Content-Type": "application/json",
@@ -306,6 +311,7 @@ class OllamaWebSearchProvider:
 
     async def search(self, query: str, num: int = 10) -> list[SearchResult]:
         url = "https://ollama.com/api/web_search"
+        assert_outbound_allowed(url)
         headers = {
             "Authorization": f"Bearer {self.api_key}",
             "Content-Type": "application/json",
@@ -373,6 +379,8 @@ class DDGProvider:
             from ddgs import DDGS
         except ImportError as e:
             raise SearchProviderError("ddgs не установлен: `pip install ddgs`") from e
+
+        assert_outbound_allowed("https://duckduckgo.com")
 
         def _do() -> list[dict]:
             with DDGS() as ddgs:

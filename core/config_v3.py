@@ -15,6 +15,7 @@ class NetworkCfg(BaseModel):
     lsp_download: bool = True
     lsp_download_size_mb_warn: int = 50
     huggingface_download: bool = True
+    strict_offline: bool = False
 
 
 class SecurityCfg(BaseModel):

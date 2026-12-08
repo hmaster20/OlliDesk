@@ -1016,17 +1016,18 @@ capabilities MCP проходят через `effective_policy`, audit log, `Eve
 - [ ] **Local Wiki**: Инструмент для создания Markdown-заметок в `.ollidesk/wiki/`,
       которые автоматически попадают в RAG.
 
-### 11.6 True Air-Gapped Mode — `[ ]`
+### 11.6 True Air-Gapped Mode — `[x]`
 
-- [ ] **Сетевой блокиратор**: В `core/security.py` добавить глобальный флаг `strict_offline`.
-      При его включении блокировать исходящие соединения (кроме `127.0.0.1`). Перехват только
-      `socket.socket.connect` неполон и даёт ложное чувство защиты: обходится через
-      `connect_ex`, `socket.create_connection` и UDP `sendto`. Перекрывать все пути +
-      transport factory asyncio; ставить перехват ДО создания любых клиентов.
-- [ ] Дублирующий слой: `agents/search_providers.py` вообще не зовёт
-      `assert_outbound_allowed` (в отличие от `lsp_bridge`). Добавить проверку в провайдеры
-      и в `download_slm`, чтобы allowlist работал и без глобального патча.
-      Тест: `tests/core/test_strict_offline.py` (connect/connect_ex/create_connection/sendto).
+- [x] **Сетевой блокиратор** (`core/security.py`): флаг `strict_offline`,
+      `enable_strict_offline()` / `disable_strict_offline()` / `is_strict_offline()`.
+      Перехват `socket.connect` / `connect_ex` / `sendto` / `create_connection` и
+      asyncio-транспортов (`BaseEventLoop.create_connection` / `sock_connect` /
+      `create_datagram_endpoint`); разрешён только loopback. Включается в `core/app.py`
+      до создания клиентов и переключается в ⚙ → Безопасность.
+- [x] Дублирующий слой: `assert_outbound_allowed` в `agents/search_providers.py` и
+      `agents/download_slm.py`; `web_search` отказывает при `strict_offline`.
+      Тест: `tests/core/test_strict_offline.py` (connect/connect_ex/create_connection/
+      sendto/asyncio).
 
 ### 11.7 Prompt Caching (стабильный префикс) — `[ ]`
 
@@ -1327,7 +1328,7 @@ Partial Result, кнопки «Продолжить» и «Стоп-крана»
 4.7.H Dynamic Ollama Modelfile (1 день) — генерация `Modelfile` под железо для
 максимальной скорости Ollama на Windows (правильные `num_gpu`, `use_mmap`, `num_batch`).
 11.6 True Air-Gapped Mode (0.5 дня) — критически важно для миссии (работа в
-закрытых сетях, защита от случайных утечек).
+закрытых сетях, защита от случайных утечек). ✅ реализовано.
 4.6.E Единый контур output-бюджета (0.5–1 день) — единственный владелец
 «адаптивный max_tokens»; согласовать reserve ↔ cap ↔ budget (на него ссылаются 4.6.B и 11.7).
 4.6.B `op_type` в `AgentLoop` (0.5 дня) — temperature 0.35 для синтеза, 0.0 для

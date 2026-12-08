@@ -96,6 +96,14 @@ class OlliDeskApp:
             logger.error("Визард отменён пользователем")
             return 1
 
+        # [11.6] Air-gapped: перехват ставим ДО создания клиентов MainWindow.
+        from core.security import disable_strict_offline, enable_strict_offline
+
+        if bool(getattr(self.config, "strict_offline", False)):
+            enable_strict_offline()
+        else:
+            disable_strict_offline()
+
         # Визард мог сменить каталог данных — переинициализируем
         # логгер, чтобы логи писались уже в новый каталог.
         if get_app_data_dir() != initial_data_dir:
@@ -176,6 +184,13 @@ class OlliDeskApp:
             try:
                 config = load_config()
                 logger.info(f"Конфигурация обновлена после визарда: {config.version}")
+                # [11.6] Обновляем air-gapped режим после перезагрузки конфига.
+                from core.security import disable_strict_offline, enable_strict_offline
+
+                if bool(getattr(config, "strict_offline", False)):
+                    enable_strict_offline()
+                else:
+                    disable_strict_offline()
                 # Перезагружаем конфиг в MainWindow/ChatPanel, чтобы они подхватили
                 # новые модели/бэкенды без перезапуска приложения.
                 if self.main_window is not None:

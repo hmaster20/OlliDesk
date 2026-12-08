@@ -1883,6 +1883,7 @@ class ChatPanel(QWidget, BackendsMixin, ResearchMixin, OllamaModelsMixin):
             _cfg = load_config()
             security = SecurityPolicy(
                 allow_arbitrary_shell=bool(getattr(_cfg, "allow_arbitrary_shell", False)),
+                strict_offline=bool(getattr(_cfg, "strict_offline", False)),
             )
         except Exception:
             security = SecurityPolicy()

@@ -252,7 +252,7 @@ profile → session → config → decorator**. `explain_policy` — пошаг�
 | `core/config_migrate.py` | Миграция конфига v2 → v3 | `migrate()`, `migrate_file()`; backup `config.yaml.v2.bak`; жёсткий cap `n_ctx=8192` для CPU-analyst остаётся **только в миграторе** (в рантайм-оптимизаторе `slm_optimizer.optimize` его нет — см. подводный камень 16), раскладывает planner/analyst по `device`/`n_gpu_layers` |
 | `core/budget.py` | Единая точка расчёта контекстного бюджета | `OpType`, `OUTPUT_RESERVE`, `SAFETY_TOKENS`, `ARCH_SHARES`, `ApproxCounter`, `BudgetPlan`, `plan_budget()`, `trim_to_tokens()` |
 | `core/context_budget.py` | Оценка токенов и бюджет контекста под окно модели | `estimate_tokens`, `resolve_num_ctx`, `attached_char_budget`, `system_prompt_char_budget`, `rag_char_budget`, `hot_window_tokens(num_ctx)` (4.2), `warm_layer_tokens(num_ctx)`, `cold_tokens`, `compactor_threshold(num_ctx)`, `KNOWN_NUM_CTX`, `READ_CHUNK_CHARS`, `MAX_READ_FILE_CHUNK_CHARS` |
-| `core/security.py` | Локальность и защита от утечек | `NetworkMode`, `SecurityPolicy` (`allow_arbitrary_shell: bool = False` — dangerous mode для shell, 0.1.1), `OUTBOUND_ALLOWLIST`, `assert_outbound_allowed()`, `redact_query()` (использует `core.redaction`), `is_neutral_query()`; hygiene для `web_search` |
+| `core/security.py` | Локальность и защита от утечек | `NetworkMode`, `SecurityPolicy` (`allow_arbitrary_shell: bool = False` — dangerous mode для shell, 0.1.1; `strict_offline: bool = False`), `OUTBOUND_ALLOWLIST`, `assert_outbound_allowed()`, `redact_query()` (использует `core.redaction`), `is_neutral_query()`; hygiene для `web_search`. **11.6**: `enable_strict_offline()`/`disable_strict_offline()`/`is_strict_offline()` — глобальный патч `socket.connect`/`connect_ex`/`sendto`/`create_connection` + asyncio-транспортов (`BaseEventLoop.create_connection`/`sock_connect`/`create_datagram_endpoint`), разрешён только loopback |
 | `core/redaction.py` | **0.1.2** Redaction секретов | `redact(text) -> tuple[str, list[str]]`: API-ключи (`sk-…`, `hf_…`, `ghp_…`, `github_pat_…`, `xox[bpors]-…`, `AKIA…`), JWT, пароли из URL/DSN, приватные ключи (`-----BEGIN … PRIVATE KEY-----`), env-переменные с секретными именами. `redact_dict(d)`, `redact_only(text)`, `redact_exc(e)`, `contains_secret`, `is_secret`. Используется в `_redact_filter` логов, `ToolRegistry.execute`, `ToolResult.content`, `web_search_hygiene`, `session_store.save_message` |
 | `core/audit.py` | **0.1.1** SQLite-аудит | `AuditLog`, `AuditEntry`, `get_audit_log()`, `_hash()` — `~/.ollidesk/audit.db`: timestamp, tool, args_hash, policy, approved, result_hash, error, dangerous. Пишется из `ToolService.execute` (для **всех** инструментов), `run_shell_command`, `_maybe_snapshot` |
 | `core/sandbox.py` | Единый резолвер путей | `SandboxedPathResolver(root).resolve(path, allow_sensitive=False) -> Path | None`; `_DENIED_PARTS` (`.git`, `.ollidesk`); `_DENIED_FILE_NAMES` (`.env`, `.netrc`, `id_rsa*`, `secrets.yaml`, …); `_DENIED_FILE_PATTERNS` (`*.pem`, `*.key`, `*.p12`, `*.ppk`, `*.kdbx`, `id_rsa(\..+)?`). `allow_sensitive=True` — для `write_file`/`apply_patch`; `is_denied_file(name)` |
@@ -1088,3 +1088,12 @@ uv run pytest --cov=agents --cov=core --cov=fs --cov=state --cov=tools --cov=ui 
     `auto_select_model` действует только на текущий запуск и **не** пишет
     `selected_model` в конфиг. Полный park не поднимается лениво: research/меню —
     по-прежнему `_ensure_orchestrator`.
+42. **Air-gapped режим (11.6).** `enable_strict_offline()` ставит глобальные патчи
+    `socket` + `asyncio.BaseEventLoop`; разрешён только loopback (`127.0.0.1`/`::1`/
+    `localhost`). Включается в `core/app.py` ДО создания клиентов и переключается в
+    ⚙ → Безопасность (`ui/main_window.py`). Дублирующий слой —
+    `assert_outbound_allowed()` в `agents/search_providers.py`/`agents/download_slm.py` и
+    ранний отказ `tools/web_search.py`. `assert_outbound_allowed` всегда пропускает
+    loopback (локальный Ollama/dev-провайдеры). Патчи глобальны и процесс-широкие:
+    после `disable_strict_offline()` восстанавливаются исходные функции; не включать
+    режим посреди уже установленного соединения в ожидании, что оно оборвётся.

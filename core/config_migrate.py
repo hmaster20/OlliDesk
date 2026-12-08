@@ -87,6 +87,7 @@ def migrate(v2: dict[str, Any]) -> ConfigV3:
             "lsp_download": True,
             "lsp_download_size_mb_warn": 50,
             "huggingface_download": True,
+            "strict_offline": bool(v2.get("strict_offline", net.get("strict_offline", False))),
         },
     }
     pi = v2.get("project_intelligence", {}) or {}

@@ -1267,6 +1267,7 @@ class MainWindow(QMainWindow):
                 name: policy != ToolPolicy.EXCLUDED for name, policy in self.chat_panel.tool_policies.items()
             },
             allow_arbitrary_shell=bool(getattr(self.config, "allow_arbitrary_shell", False)),
+            strict_offline=bool(getattr(self.config, "strict_offline", False)),
             parent=self,
         )
         dialog.settings_applied.connect(self._on_agent_settings_applied)
@@ -1310,6 +1311,14 @@ class MainWindow(QMainWindow):
             self.rag_check.blockSignals(False)
 
         self.config.allow_arbitrary_shell = bool(settings.get("allow_arbitrary_shell", False))
+        # [11.6] Air-gapped режим: глобальный сетевой блокиратор.
+        from core.security import disable_strict_offline, enable_strict_offline
+
+        if bool(settings.get("strict_offline", False)):
+            enable_strict_offline()
+        else:
+            disable_strict_offline()
+        self.config.strict_offline = bool(settings.get("strict_offline", False))
         mcp_enabled = bool(settings.get("mcp_enabled", False))
         if self.config.mcp.enabled != mcp_enabled:
             self.config.mcp.enabled = mcp_enabled

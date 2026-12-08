@@ -46,6 +46,7 @@ class AgentSettingsDialog(QDialog):
         rag_enabled: bool = True,
         tools_enabled: dict[str, bool] | None = None,
         allow_arbitrary_shell: bool = False,
+        strict_offline: bool = False,
         parent: QWidget | None = None,
     ) -> None:
         super().__init__(parent)
@@ -60,6 +61,7 @@ class AgentSettingsDialog(QDialog):
             rag_enabled=rag_enabled,
             tools_enabled=tools_enabled or {},
             allow_arbitrary_shell=allow_arbitrary_shell,
+            strict_offline=strict_offline,
         )
 
     def _build_ui(
@@ -73,6 +75,7 @@ class AgentSettingsDialog(QDialog):
         rag_enabled: bool,
         tools_enabled: dict[str, bool],
         allow_arbitrary_shell: bool = False,
+        strict_offline: bool = False,
     ) -> None:
         layout = QVBoxLayout(self)
 
@@ -157,6 +160,15 @@ class AgentSettingsDialog(QDialog):
             "блокируются. Каждый вызов пишется в ~/.ollidesk/audit.db."
         )
         security_layout.addWidget(self.allow_arbitrary_shell_check)
+
+        self.strict_offline_check = QCheckBox("Air-gapped: блокировать весь исходящий интернет (кроме localhost)")
+        self.strict_offline_check.setChecked(strict_offline)
+        self.strict_offline_check.setToolTip(
+            "Когда включено, OlliDesk блокирует любой исходящий сетевой трафик, "
+            "кроме loopback (127.0.0.1/::1). Web search, скачивание моделей/HF, "
+            "LSP-download и внешние MCP/провайдеры работать не будут."
+        )
+        security_layout.addWidget(self.strict_offline_check)
         layout.addWidget(security_group)
 
         # [7] MCP.
@@ -294,6 +306,7 @@ class AgentSettingsDialog(QDialog):
             "rag_enabled": self.rag_check.isChecked(),
             "tools": {k: cb.isChecked() for k, cb in self._tool_checkboxes.items()},
             "allow_arbitrary_shell": self.allow_arbitrary_shell_check.isChecked(),
+            "strict_offline": self.strict_offline_check.isChecked(),
             "mcp_enabled": self._mcp_enabled_check.isChecked(),
             "browser_mode": self._browser_mode_combo.currentData(),
             "browser_full_ack": self._browser_full_ack_check.isChecked(),

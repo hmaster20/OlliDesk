@@ -1026,6 +1026,7 @@ _GLOBAL_ONLY_KEYS: frozenset[str] = frozenset(
         "document_ocr",
         "open_modified_as_diff",
         "allow_arbitrary_shell",
+        "strict_offline",
         "soft_budget_time_s",
         "soft_budget_tokens",
         "soft_budget_iterations",
@@ -1361,6 +1362,8 @@ class AppConfig(BaseModel):
     # Включается через ⚙ → Безопасность или config.yaml. Даже при включении
     # чёрный список (rm -rf, format, …) продолжает блокировать.
     allow_arbitrary_shell: bool = False
+    # [11.6] Air-gapped: блокировать любой исходящий трафик, кроме loopback.
+    strict_offline: bool = False
     # [9.3] Показывать ли верхнюю панель со статусами Planner/Analyst.
     show_pipeline_selectors: bool = True
     # [9.4] Профили использования.

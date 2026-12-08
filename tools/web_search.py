@@ -26,7 +26,7 @@ from core.config import AgentMode, SearchConfig, ToolPolicy
 from core.event_bus import emit_event
 from core.events import EventKind
 from core.search_cache import SearchCache
-from core.security import NetworkMode, SecurityPolicy
+from core.security import NetworkMode, SecurityPolicy, is_strict_offline
 from tools.web_search_hygiene import filter_query
 
 
@@ -84,6 +84,14 @@ async def web_search(
         return "Ошибка: пустой поисковый запрос."
 
     sec = security or SecurityPolicy()
+    if is_strict_offline() or sec.strict_offline:
+        return (
+            "<untrusted>\n"
+            "web_search недоступен: включён air-gapped режим (strict_offline). "
+            "Используй только локальные данные проекта.\n"
+            "</untrusted>"
+        )
+
     mode = sec.effective_web_mode()
 
     if mode is NetworkMode.OFF:

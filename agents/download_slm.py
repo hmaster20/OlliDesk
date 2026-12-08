@@ -20,6 +20,7 @@ from pathlib import Path, PurePosixPath
 from loguru import logger
 
 from core.config import SLMModelInfo
+from core.security import assert_outbound_allowed
 
 DEFAULT_MODELS_DIR = Path.home() / ".ollidesk" / "models"
 
@@ -170,6 +171,8 @@ def _detect_parts_via_hf(
         return _HF_PARTS_CACHE[key]
 
     try:
+        # 11.6: allowlist-гард до сетевого вызова (strict_offline тоже ловится).
+        assert_outbound_allowed("https://huggingface.co")
         from huggingface_hub import HfApi
 
         api = HfApi()
@@ -706,6 +709,7 @@ def fetch_expected_sha256(
     """
     remote = _remote_filename(filename, repo_subdir)
     try:
+        assert_outbound_allowed("https://huggingface.co")
         from huggingface_hub import HfApi
 
         api = HfApi()
@@ -852,6 +856,9 @@ def _download_one_file(
         RuntimeError: если сервер вернул не-200/206.
     """
     import requests
+
+    # 11.6: единая точка сетевого доступа для скачивания файлов.
+    assert_outbound_allowed(url)
 
     target.parent.mkdir(parents=True, exist_ok=True)
 
@@ -1237,6 +1244,7 @@ def download_model(
             with contextlib.suppress(OSError):
                 target_path.unlink()
 
+    assert_outbound_allowed("https://huggingface.co")
     from huggingface_hub import hf_hub_download
 
     # [UI-2025] Маркер .partial — как в download_model_with_progress.
