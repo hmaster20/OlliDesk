@@ -34,6 +34,7 @@ from collections.abc import Callable
 from dataclasses import dataclass, field
 from datetime import datetime
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
 
 from loguru import logger
@@ -102,6 +103,9 @@ class BenchmarkRow:
     total_ms: float = 0.0
     ok: bool = True
     error: str = ""
+    n_batch: int = 0
+    kv_cache_type: str = ""
+    flash_attn: bool = False
 
 
 @dataclass
@@ -139,26 +143,72 @@ class BenchmarkResult:
 # ============================================================================
 
 
-def _resolve_slm_params(model_path: Path) -> tuple[int, int, int, int]:
-    """Возвращает (n_ctx, n_threads, n_batch, n_gpu_layers) из slm_optimizer.
+def _resolve_slm_params(
+    model_path: Path,
+    *,
+    target_n_ctx: int = 8192,
+    device: str | None = None,
+    n_ctx_hint: int | None = None,
+    kv_cache_type: str | None = None,
+) -> Any:
+    """Подбирает параметры ровно тем же путём, что и рабочий SLM (4.7.B).
 
-    Использует тот же путь, что и рабочий SLM: `optimize()` подбирает
-    параметры под железо. Если модуль недоступен — безопасные дефолты
-    (4096 ctx, auto threads, CPU-only).
+    Возвращает `OptimizedParams` целиком, а не только числа: клиенту нужны
+    `flash_attn`/`use_mmap`/`use_mlock`/`kv_cache_type`, иначе замер идёт с
+    f16-KV и GPU-раскладкой вместо реального режима (CPU-лейн пула,
+    квантизованный KV). Без этого сравниваются не кванты, а режимы.
+
+    Args:
+        target_n_ctx: Верхняя граница окна (сетка 8k/16k/32k/64k).
+        device: ``"CPU"``/``"GPU"``/None — как в `optimize`.
+        n_ctx_hint: Мягкий hint профиля (как в рабочем рантайме).
+        kv_cache_type: Принудительный KV (``"f16"``/``"q8_0"``) для A/B.
+
+    Returns:
+        `OptimizedParams` или безопасный fallback (4096 ctx, CPU-only).
     """
     try:
+        from dataclasses import replace
+
         from agents.slm_optimizer import optimize
 
-        params = optimize(model_path, target_n_ctx=4096)
-        return (
-            params.n_ctx,
-            params.n_threads,
-            params.n_batch,
-            params.n_gpu_layers,
+        params = optimize(
+            model_path,
+            target_n_ctx=target_n_ctx,
+            device=device,
+            n_ctx_hint=n_ctx_hint,
         )
+        if kv_cache_type and kv_cache_type != params.kv_cache_type:
+            notes = list(params.notes)
+            flash_attn = params.flash_attn
+            if kv_cache_type != "f16" and not flash_attn:
+                # Квантизованный KV требует Flash Attention; иначе
+                # LocalLLMClient молча откатит KV на f16 и A/B будет невалиден.
+                flash_attn = True
+                notes.append("бенчмарк: flash_attn=True ради квантизованного KV")
+            notes.append(f"бенчмарк: kv {params.kv_cache_type} -> {kv_cache_type}")
+            params = replace(
+                params,
+                kv_cache_type=kv_cache_type,
+                flash_attn=flash_attn,
+                notes=tuple(notes),
+            )
+        return params
     except Exception as e:
         logger.warning(f"Не удалось оптимизировать параметры для {model_path.name}: {e}")
-        return 4096, 0, 512, 0
+        return SimpleNamespace(
+            n_ctx=min(4096, target_n_ctx) if target_n_ctx > 0 else 4096,
+            n_threads=0,
+            n_batch=512,
+            n_gpu_layers=0,
+            flash_attn=False,
+            use_mmap=True,
+            use_mlock=False,
+            kv_cache_type="f16",
+            vram_used_mb=0,
+            ram_used_mb=0,
+            notes=(),
+        )
 
 
 # ============================================================================
@@ -175,6 +225,11 @@ async def _measure_slm_model(
     repeats: int,
     result: BenchmarkResult,
     on_progress: Callable[[str], None] | None = None,
+    target_n_ctx: int = 8192,
+    device: str | None = None,
+    n_ctx_hint: int | None = None,
+    kv_cache_type: str | None = None,
+    is_thinking: bool = False,
 ) -> None:
     """Прогоняет одну SLM-модель: загрузка × N + промпты × repeats.
 
@@ -185,11 +240,36 @@ async def _measure_slm_model(
 
     После прогона модель выгружается (del + gc.collect()), чтобы следующая
     не упала в OOM.
+
+    Args:
+        target_n_ctx: Верхняя граница окна для `slm_optimizer.optimize`.
+        device: ``"CPU"``/``"GPU"``/None — фиксирует раскладку (CPU-лейн пула).
+        n_ctx_hint: Мягкий hint профиля.
+        kv_cache_type: Принудительный KV (``"f16"``/``"q8_0"``) для A/B.
+        is_thinking: Передать thinking-парсер, иначе reasoning попадёт в текст
+            и завысит TTFT/tok/s.
     """
     from agents.local_llm_client import LocalLLMClient
 
-    n_ctx, n_threads, n_batch, n_gpu_layers = _resolve_slm_params(model_path)
-    device = "GPU" if n_gpu_layers != 0 else "CPU"
+    params = _resolve_slm_params(
+        model_path,
+        target_n_ctx=target_n_ctx,
+        device=device,
+        n_ctx_hint=n_ctx_hint,
+        kv_cache_type=kv_cache_type,
+    )
+    n_ctx = int(params.n_ctx)
+    n_threads = int(params.n_threads)
+    n_batch = int(params.n_batch)
+    n_gpu_layers = int(params.n_gpu_layers)
+    kv_label = str(params.kv_cache_type)
+    flash_attn = bool(params.flash_attn)
+    if n_gpu_layers == 0:
+        device_label = "CPU"
+    elif n_gpu_layers < 0:
+        device_label = "GPU"
+    else:
+        device_label = "GPU+CPU"
 
     for attempt in range(1, repeats + 1):
         if on_progress:
@@ -199,11 +279,9 @@ async def _measure_slm_model(
         try:
             client = LocalLLMClient(
                 model_path=model_path,
-                n_ctx=n_ctx,
-                n_threads=n_threads,
-                n_batch=n_batch,
-                n_gpu_layers=n_gpu_layers,
                 max_tokens=512,
+                params=params,
+                is_thinking=is_thinking,
             )
             load_ms = (time.perf_counter() - t0) * 1000
             result.load_rows.append(
@@ -242,13 +320,17 @@ async def _measure_slm_model(
         if attempt == 1:
             await _run_prompts_on_client(
                 client=client,
+                model=model_id,
                 model_id=model_id,
                 model_name=model_name,
                 provider="slm",
-                device=device,
+                device=device_label,
                 n_ctx=n_ctx,
                 n_threads=n_threads,
                 n_gpu_layers=n_gpu_layers,
+                n_batch=n_batch,
+                kv_cache_type=kv_label,
+                flash_attn=flash_attn,
                 prompts=prompts,
                 repeats=repeats,
                 result=result,
@@ -267,6 +349,7 @@ async def _measure_slm_model(
 async def _run_prompts_on_client(
     *,
     client: Any,
+    model: str = "",
     model_id: str,
     model_name: str,
     provider: str,
@@ -274,13 +357,21 @@ async def _run_prompts_on_client(
     n_ctx: int,
     n_threads: int,
     n_gpu_layers: int,
+    n_batch: int = 0,
+    kv_cache_type: str = "",
+    flash_attn: bool = False,
     prompts: list[BenchmarkPrompt],
     repeats: int,
     result: BenchmarkResult,
     on_progress: Callable[[str], None] | None = None,
 ) -> None:
-    """Прогон промптов на уже загруженном клиенте (SLM или Ollama)."""
-    from agents.ollama_client import ChatMessage, TextPart
+    """Прогон промптов на уже загруженном клиенте (SLM или Ollama).
+
+    `model` уходит в `client.chat` (Ollama требует имя модели, SLM игнорирует).
+    `max_tokens` промпта пробрасывается явным `options.num_predict` — иначе
+    short/medium генерируются до общего потолка и TTFT/tok/s несравнимы.
+    """
+    from agents.ollama_client import ChatMessage, ChatOptions, TextPart
 
     total = len(prompts) * repeats
     counter = 0
@@ -292,14 +383,16 @@ async def _run_prompts_on_client(
                 on_progress(f"🧪 {model_name}: {prompt.name} (повтор {repeat}/{repeats}) [{counter}/{total}]")
 
             messages = [ChatMessage(role="user", content=prompt.text)]
+            options = ChatOptions(temperature=0.0, num_predict=prompt.max_tokens)
             t0 = time.perf_counter()
             first_token_time: float | None = None
             collected_text = ""
 
             try:
                 async for chunk in client.chat(
-                    model="",
+                    model=model,
                     messages=messages,
+                    options=options,
                     stream=True,
                 ):
                     if (
@@ -349,6 +442,9 @@ async def _run_prompts_on_client(
                         tokens_per_sec=tokens_per_sec,
                         total_ms=total_ms,
                         ok=True,
+                        n_batch=n_batch,
+                        kv_cache_type=kv_cache_type,
+                        flash_attn=flash_attn,
                     )
                 )
             except Exception as e:
@@ -368,6 +464,9 @@ async def _run_prompts_on_client(
                         repeat=repeat,
                         ok=False,
                         error=str(e),
+                        n_batch=n_batch,
+                        kv_cache_type=kv_cache_type,
+                        flash_attn=flash_attn,
                     )
                 )
 
@@ -386,6 +485,7 @@ async def _measure_ollama_model(
     repeats: int,
     result: BenchmarkResult,
     on_progress: Callable[[str], None] | None = None,
+    n_ctx: int | None = None,
 ) -> None:
     """Прогон одной Ollama-модели (загрузка управляется Ollama).
 
@@ -394,18 +494,20 @@ async def _measure_ollama_model(
     """
     from agents.ollama_client import OllamaClient
 
-    client = OllamaClient(base_url=base_url, timeout=300.0)
+    client = OllamaClient(base_url=base_url, timeout=300.0, **({"num_ctx": n_ctx} if n_ctx else {}))
     try:
         async with client:
             await _run_prompts_on_client(
                 client=client,
+                model=model_id,
                 model_id=model_id,
                 model_name=model_name,
                 provider="ollama",
                 device="?",  # Ollama сам решает, GPU или CPU
-                n_ctx=4096,
+                n_ctx=client.num_ctx,
                 n_threads=0,
                 n_gpu_layers=0,
+                kv_cache_type="server",
                 prompts=prompts,
                 repeats=repeats,
                 result=result,
@@ -419,7 +521,7 @@ async def _measure_ollama_model(
                 model_name=model_name,
                 provider="ollama",
                 device="?",
-                n_ctx=4096,
+                n_ctx=client.num_ctx,
                 n_threads=0,
                 n_gpu_layers=0,
                 prompt_name="(connection)",
@@ -428,6 +530,7 @@ async def _measure_ollama_model(
                 repeat=0,
                 ok=False,
                 error=str(e),
+                kv_cache_type="server",
             )
         )
 
@@ -448,8 +551,11 @@ async def run_benchmark(
 
     Args:
         models: Список спецификаций моделей:
-            * SLM: ``{"id", "name", "provider": "slm", "path"}``;
-            * Ollama: ``{"id", "name", "provider": "ollama", "base_url"}``.
+            * SLM: ``{"id", "name", "provider": "slm", "path",
+              "target_n_ctx"?, "device"?, "n_ctx_hint"?, "kv_cache_type"?,
+              "is_thinking"?}``;
+            * Ollama: ``{"id", "name", "provider": "ollama", "base_url",
+              "n_ctx"?}``.
         prompts: Промпты (по умолчанию `BENCHMARK_PROMPTS`).
         repeats: Сколько раз повторить каждый промпт (усреднение).
         on_progress: Колбэк ``(message: str) -> None`` для UI.
@@ -473,6 +579,11 @@ async def run_benchmark(
                 repeats=repeats,
                 result=result,
                 on_progress=on_progress,
+                target_n_ctx=int(model.get("target_n_ctx", 8192)),
+                device=model.get("device"),
+                n_ctx_hint=model.get("n_ctx_hint"),
+                kv_cache_type=model.get("kv_cache_type"),
+                is_thinking=bool(model.get("is_thinking", False)),
             )
         elif provider == "ollama":
             await _measure_ollama_model(
@@ -483,6 +594,7 @@ async def run_benchmark(
                 repeats=repeats,
                 result=result,
                 on_progress=on_progress,
+                n_ctx=model.get("n_ctx"),
             )
         else:
             logger.warning(f"Unknown provider {provider!r} для {model.get('id')!r}")
@@ -510,6 +622,9 @@ def save_csv(result: BenchmarkResult, path: Path) -> None:
                 "n_ctx",
                 "n_threads",
                 "n_gpu_layers",
+                "n_batch",
+                "kv_cache_type",
+                "flash_attn",
                 "prompt_name",
                 "prompt_chars",
                 "max_tokens",
@@ -533,6 +648,9 @@ def save_csv(result: BenchmarkResult, path: Path) -> None:
                     row.n_ctx,
                     row.n_threads,
                     row.n_gpu_layers,
+                    row.n_batch,
+                    row.kv_cache_type,
+                    "yes" if row.flash_attn else "no",
                     row.prompt_name,
                     row.prompt_chars,
                     row.max_tokens,
@@ -593,15 +711,16 @@ def to_markdown(result: BenchmarkResult) -> str:
         lines.append("## Генерация")
         lines.append("")
         lines.append(
-            "| Модель | Provider | Device | n_ctx | n_threads | Промпт | "
+            "| Модель | Provider | Device | n_ctx | n_threads | KV | FA | Промпт | "
             "TTFT (ms) | tok/s | Всего (ms) | tok | OK |"
         )
-        lines.append("|---|---|---|---|---|---|---|---|---|---|---|")
+        lines.append("|---|---|---|---|---|---|---|---|---|---|---|---|---|")
         for r in result.rows:
             ttft = f"{r.ttft_ms:.0f}" if r.ttft_ms is not None else "—"
             lines.append(
                 f"| {r.model_name} | {r.provider} | {r.device} | "
-                f"{r.n_ctx} | {r.n_threads} | {r.prompt_name} | "
+                f"{r.n_ctx} | {r.n_threads} | {r.kv_cache_type or '—'} | "
+                f"{'on' if r.flash_attn else 'off'} | {r.prompt_name} | "
                 f"{ttft} | {r.tokens_per_sec:.1f} | {r.total_ms:.0f} | "
                 f"{r.tokens} | {'✅' if r.ok else '❌'} |"
             )

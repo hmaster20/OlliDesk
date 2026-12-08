@@ -300,12 +300,13 @@ gpt-oss: harmony-каналы (`<|channel|>…to=functions…<|message|>`).
 **Сделано:** `agents/benchmark.py` + `ui/dialogs/benchmark_dialog.py` — каркас готов,
 отчёт CSV/Markdown. Но замеры сейчас НЕ отражают рантайм (см. предусловие).
 
-- [ ] `[предусловие]` Починить инструмент, иначе цифры непригодны для 4.8/4.10:
-      `_resolve_slm_params` жёстко задаёт `target_n_ctx=4096`, не принимает `device`/`n_ctx_hint`;
-      `_measure_slm_model` создаёт `LocalLLMClient` БЕЗ `params=` → всегда f16 KV и
-      `flash_attn=False`, раскладка GPU вместо CPU-лейна пула; `is_thinking` не передаётся →
-      reasoning попадает в текст и искажает tok/s. Прогон q8_0 vs f16 и сетка 8k/16k/32k/64k
-      без этой правки физически невыполнимы.
+- [x] `[предусловие]` Инструмент починен (4.7.B): `_resolve_slm_params` принимает
+      `target_n_ctx`/`device`/`n_ctx_hint`/`kv_cache_type` и возвращает `OptimizedParams`
+      целиком; `_measure_slm_model` создаёт `LocalLLMClient` c `params=` (flash_attn,
+      mmap/mlock, kv) и `is_thinking`; промпты идут с явным `options.num_predict`
+      (short/medium не генерируются до общего потолка), Ollama получает имя модели и
+      `num_ctx`. В диалоге — поля n_ctx/устройство/KV. Тесты:
+      `tests/agents/test_benchmark_runtime.py`.
 - [ ] Прогон моделей на референсном железе (Dell T1200 / 128 ГБ RAM) и минимальном
       (8-16 ГБ RAM, без GPU): 7B/14B/32B на 8k/16k/32k/64k. Записать
       `ttft_ms`/`tok_s`/`ram_mb` в `docs/BENCHMARK.md`. Без этих цифр нельзя обоснованно
@@ -315,11 +316,10 @@ gpt-oss: harmony-каналы (`<|channel|>…to=functions…<|message|>`).
 - [ ] A/B квантов (4.10): UD-Q4_K_XL vs Q4_K_M на одной модели (первый кандидат —
       Qwen3-Coder-30B-A3B). Цифры — в `docs/BENCHMARK.md`, источник для советующих
       рекомендаций. Кандидаты и пороги решения — в 4.10, здесь только методика.
-- [ ] `[предусловие]` A/B валиден только после правки инструмента: `_resolve_slm_params`
-      жёстко задаёт `target_n_ctx=4096` и не принимает `device`/`n_ctx_hint`,
-      а `_measure_slm_model` создаёт `LocalLLMClient` БЕЗ `params=` → всегда f16 KV,
-      `flash_attn=False`, GPU-раскладка вместо CPU-лейна пула; `is_thinking` не передаётся.
-      Без этой правки сравниваются не кванты, а разные режимы размещения.
+- [x] `[предусловие]` A/B валиден после правки инструмента: `_resolve_slm_params`
+      принимает `device`/`n_ctx_hint`/`target_n_ctx`/`kv_cache_type`, а
+      `_measure_slm_model` передаёт `params=` и `is_thinking` → сравниваются именно
+      кванты при одинаковых KV/flash/раскладке; `is_thinking` не пускает reasoning в текст.
 - [ ] Контроль переменных: одна архитектура, одинаковые `n_ctx`, `n_threads`, `n_batch`,
       `kv_cache_type`, `device`, `temperature`/`op_type`, один набор промптов.
       Меняется ТОЛЬКО файл кванта.
@@ -1311,7 +1311,8 @@ _detect_and_load_slm`; `set_project_root → QTimer(1500, _ensure_orchestrator)`
 Partial Result, кнопки «Продолжить» и «Стоп-крана». Делает поведение предсказуемым
 и удобным для пользователя.
 4.7.B Benchmark-прогоны (1 день + прогоны) — фундамент цифр для рекомендаций;
-+ A/B UD-квантов и MoE hybrid (4.8/4.10).
++ A/B UD-квантов и MoE hybrid (4.8/4.10). ✅ инструмент починен (params/device/kv/
+is_thinking, num_predict), остались сами прогоны на железе.
 4.8 MoE Hybrid (2–4 дня + прогоны) — VRAM attention + RAM experts; после 0.3/4.9/4.7.B.
 4.10 UD-кванты и советующие рекомендации (1.5–2 дня) — после 0.3/4.9; A/B по 4.7.B.
 4.7.E Hardware-Aware Task Classifier & Recommender (1-1.5 дня) — создание ядра

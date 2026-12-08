@@ -22,6 +22,7 @@ from loguru import logger
 from PySide6.QtCore import Qt, Slot
 from PySide6.QtWidgets import (
     QCheckBox,
+    QComboBox,
     QDialog,
     QFileDialog,
     QHBoxLayout,
@@ -141,6 +142,43 @@ class BenchmarkDialog(QDialog):
         settings_row.addStretch()
         layout.addLayout(settings_row)
 
+        # --- Параметры рантайма (4.7.B: сравнивать кванты, а не режимы) ---
+        runtime_row = QHBoxLayout()
+        runtime_row.addWidget(QLabel("Окно n_ctx:"))
+        self.n_ctx_spin = QSpinBox()
+        self.n_ctx_spin.setRange(2048, 131072)
+        self.n_ctx_spin.setSingleStep(4096)
+        self.n_ctx_spin.setValue(8192)
+        self.n_ctx_spin.setToolTip(
+            "SLM: верхняя граница target_n_ctx; Ollama: num_ctx. Для сетки "
+            "прогонов меняйте 8k/16k/32k/64k."
+        )
+        runtime_row.addWidget(self.n_ctx_spin)
+
+        runtime_row.addWidget(QLabel("SLM-устройство:"))
+        self.device_combo = QComboBox()
+        self.device_combo.addItem("Авто", None)
+        self.device_combo.addItem("CPU (лейн пула)", "CPU")
+        self.device_combo.addItem("GPU", "GPU")
+        self.device_combo.setToolTip(
+            "Фиксирует раскладку как в рабочем пуле: CPU-лейн или GPU. "
+            "«Авто» — обычный slm_optimizer.optimize()."
+        )
+        runtime_row.addWidget(self.device_combo)
+
+        runtime_row.addWidget(QLabel("KV-кэш:"))
+        self.kv_combo = QComboBox()
+        self.kv_combo.addItem("Авто", None)
+        self.kv_combo.addItem("f16", "f16")
+        self.kv_combo.addItem("q8_0", "q8_0")
+        self.kv_combo.setToolTip(
+            "A/B квантизации KV-кэша. q8_0 включает Flash Attention; "
+            "на CPU останется f16."
+        )
+        runtime_row.addWidget(self.kv_combo)
+        runtime_row.addStretch()
+        layout.addLayout(runtime_row)
+
         # --- Прогресс и статус ---
         self.progress_bar = QProgressBar()
         self.progress_bar.setRange(0, 0)
@@ -235,6 +273,7 @@ class BenchmarkDialog(QDialog):
                     "name": slm_info.display_name,
                     "provider": "slm",
                     "path": str(path),
+                    "is_thinking": slm_info.is_thinking,
                 }
                 self._model_specs[slm_info.id] = spec
                 cb = QCheckBox(f"🖥 {slm_info.display_name}")
@@ -316,7 +355,21 @@ class BenchmarkDialog(QDialog):
             QMessageBox.warning(self, "Ошибка", "Выберите хотя бы одну модель для замера.")
             return
 
-        models = [self._model_specs[mid] for mid in selected_ids]
+        # 4.7.B: единые n_ctx/device/kv для всех выбранных моделей — иначе
+        # сравниваются разные режимы размещения, а не кванты/модели.
+        n_ctx = self.n_ctx_spin.value()
+        device = self.device_combo.currentData()
+        kv_cache_type = self.kv_combo.currentData()
+        models: list[dict] = []
+        for mid in selected_ids:
+            spec = dict(self._model_specs[mid])
+            if spec.get("provider") == "slm":
+                spec["target_n_ctx"] = n_ctx
+                spec["device"] = device
+                spec["kv_cache_type"] = kv_cache_type
+            else:
+                spec["n_ctx"] = n_ctx
+            models.append(spec)
 
         if self.use_standard_prompts.isChecked():
             prompts = list(BENCHMARK_PROMPTS)

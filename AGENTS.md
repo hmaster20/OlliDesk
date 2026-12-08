@@ -317,7 +317,7 @@ profile → session → config → decorator**. `explain_policy` — пошаг�
 | `agents/hf_search.py` | **9.3.1** `search_models(query, filter_tag, sort, limit)`, `model_info(repo_id)`, `detect_tags(tags, pipeline_tag, repo_id)`, `HFUnavailableError`. Кэш `_search_cache`/`_info_cache` с `_CACHE_TTL_S = 600` |
 | `agents/browser_client.py` | **2.11** `BrowserBackend` (ABC), `IsolatedBrowser`, `ExtensionBrowser`, `FullAccessBrowser`; `PageSnapshot`, `BrowserElement`, `create_backend(config)`, `is_playwright_available()`, `DEFAULT_ACTION_TIMEOUT = 30.0`, `MAX_PAGE_TEXT = 8000`, `MAX_INTERACTIVE_ELEMENTS = 80` |
 | `agents/search_providers.py` | **2.13** `SearchProvider` (Protocol), `SearchResult`, `SearchProviderError`; `SearXNGProvider`, `OpenSERPProvider`, `YandexSearchAPIProvider`, `OllamaWebSearchProvider`, `DDGProvider`; `build_chain(config) -> list[SearchProvider]` |
-| `agents/benchmark.py` | `run_benchmark()`, `BENCHMARK_PROMPTS`, `BenchmarkResult`, `BenchmarkRow`, `LoadTimeRow`, `save_csv`, `to_markdown`; используется `View → Замер производительности…` |
+| `agents/benchmark.py` | `run_benchmark()`, `BENCHMARK_PROMPTS`, `BenchmarkResult`, `BenchmarkRow` (n_batch/kv_cache_type/flash_attn), `LoadTimeRow`, `save_csv`, `to_markdown`; используется `View → Замер производительности…`. **4.7.B**: `_resolve_slm_params` принимает `target_n_ctx`/`device`/`n_ctx_hint`/`kv_cache_type` и отдаёт `OptimizedParams` (клиент создаётся с `params=`), `is_thinking` пробрасывается, промпты идут с явным `options.num_predict`, Ollama получает имя модели и `num_ctx` |
 
 Контракт бэкенда задан `agents/base.py::LLMBackend` (Protocol):
 `chat()`, `embed()`, `cancel_request()`, `is_cancelled`, `reset_cancel()`, async context manager.
@@ -558,7 +558,7 @@ MainWindow (QMainWindow, ui/main_window.py) — корень композици�
 | `ui/dialogs/session_manager_dialog.py` | Таблица сессий: открыть, удалить, экспорт, «Создать проект из сессии»; preview |
 | `ui/dialogs/prompt_editor_dialog.py` | Редактор системных промптов и ролей: вкладки «Редактор»/«Превью», «↩ По умолчанию», сохранение с `clear_cache()`/`reload()` |
 | `ui/dialogs/agent_settings_dialog.py` | Настройки агента (модальный диалог из ⚙ через `ChatPanel.agent_panel_toggle` → `MainWindow._toggle_side_panel`): temperature, max tokens, context window, max iterations, show_reasoning, tools, RAG, «dangerous mode» (0.1.1), MCP toggle (7), browser mode + full_access_ack (2.11) |
-| `ui/dialogs/benchmark_dialog.py` | Замеры производительности (TTFT, tok/s, load), экспорт CSV/Markdown (4.7.B) |
+| `ui/dialogs/benchmark_dialog.py` | Замеры производительности (TTFT, tok/s, load), экспорт CSV/Markdown (4.7.B); поля n_ctx / SLM-устройство / KV-кэш для A/B и сетки окон |
 | `ui/dialogs/document_preview_dialog.py` | Предпросмотр извлечённого текста (9.4.8); OCR-кнопка при пустом тексте |
 | `ui/dialogs/export_chat_dialog.py` | Экспорт чата (MD/HTML) |
 | `ui/dialogs/profile_editor_dialog.py` | Редактор профилей (9.4); `freedom_level` с предупреждением для `open` (9.12) |
