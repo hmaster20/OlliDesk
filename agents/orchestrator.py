@@ -27,7 +27,14 @@ from agents.diagram import Diagram, render_architecture
 from agents.evidence import EvidenceItem, EvidenceStore
 from agents.model_pool import ClientLike, ModelPool, Role
 from agents.verifier import VerifyResult, verify
-from core.budget import ApproxCounter, OpType, TokenCounter, plan_budget, trim_to_tokens
+from core.budget import (
+    ApproxCounter,
+    OpType,
+    TokenCounter,
+    output_reserve,
+    plan_budget,
+    trim_to_tokens,
+)
 from core.config import SLMModelInfo
 from core.event_bus import emit_event
 from core.events import EventKind
@@ -501,7 +508,7 @@ class Orchestrator:
         при той же точности «Компонентов» и «Стека».
         """
         ctx = self.pool.runtime_ctx(Role.ANALYST)
-        return max(1200, int((ctx - 1100 - 256) * 0.28))
+        return max(1200, int((ctx - output_reserve(OpType.SYNTHESIS, ctx)) * 0.28))
 
     # ---------- промпты ----------
     def _system_for(self, task: str, *, light: bool) -> str:

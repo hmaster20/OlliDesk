@@ -192,7 +192,6 @@ class AgentContext:
     project_map: str = ""
     vector_store: VectorStoreLike | None = None
     extra_rules: str = ""
-    max_tokens: int = 4096
     num_ctx: int = 0
     mode: AgentMode = AgentMode.AGENT
     search_cache: SearchCacheLike | None = None

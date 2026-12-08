@@ -9,6 +9,7 @@ import httpx
 from loguru import logger
 from pydantic import BaseModel, Field, model_validator
 
+from core.budget import output_cap
 from core.context_budget import DEFAULT_NUM_CTX
 from core.exceptions import (
     ModelNotFoundError,
@@ -420,6 +421,10 @@ class OllamaClient:
                 value = getattr(options, attr, None)
                 if value is not None:
                     options_dict[attr] = value
+        # [4.6.E] Cap по типу операции; явный options.num_predict важнее.
+        cap = output_cap(op_type, 0)
+        if cap and "num_predict" not in options_dict:
+            options_dict["num_predict"] = cap
 
         payload: dict[str, Any] = {
             "model": model,

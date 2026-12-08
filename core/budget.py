@@ -23,19 +23,51 @@ class OpType(StrEnum):
     REGEN = "regen"  # 7B: 1 регенерация после verifier-fail
 
 
-# Резервы output по операции (токены). CPU-7B дорог в длинном output —
-# поэтому synthesis ограничен, а схема рисуется кодом (0 токенов).
-OUTPUT_RESERVE: dict[OpType, int] = {
-    OpType.CLASSIFY: 32,
+SAFETY_TOKENS = 256
+
+# Потолок генерации по операции (max_tokens) — ЕДИНСТВЕННЫЙ источник значений.
+# Клиенты (LocalLLMClient / OllamaClient) берут cap по op_type; явный
+# options.num_predict имеет приоритет над таблицей.
+OUTPUT_CAP: dict[OpType, int] = {
+    OpType.CLASSIFY: 64,
     OpType.PLAN: 256,
-    OpType.TOOL_CALL: 192,
+    OpType.TOOL_CALL: 1024,  # write_file/apply_patch несут крупные аргументы
     OpType.CRITIQUE: 192,
     OpType.MODULE_SUMMARY: 768,
-    OpType.SYNTHESIS: 1100,
-    OpType.REGEN: 900,
+    OpType.SYNTHESIS: 3072,
+    OpType.REGEN: 2048,
 }
 
-SAFETY_TOKENS = 256
+# Резерв выхода для расчёта ВХОДНОГО бюджета: не меньше cap + safety,
+# иначе полный ответ (до cap токенов) вылезет за окно контекста.
+OUTPUT_RESERVE: dict[OpType, int] = {op: cap + SAFETY_TOKENS for op, cap in OUTPUT_CAP.items()}
+
+
+def output_cap(op_type: str | None, default: int) -> int:
+    """Cap генерации по типу операции.
+
+    Args:
+        op_type: значение `OpType` (строка) или ``None``.
+        default: что вернуть, если тип неизвестен/не задан.
+
+    Returns:
+        Потолок генерации из `OUTPUT_CAP` либо ``default``.
+    """
+    if not op_type:
+        return default
+    try:
+        return OUTPUT_CAP[OpType(op_type)]
+    except ValueError:
+        return default
+
+
+def output_reserve(op: OpType, ctx_total: int) -> int:
+    """Резерв выхода для бюджета, ограниченный половиной окна контекста.
+
+    Табличный резерв (``cap + safety``) не должен занимать больше половины
+    окна: на 4k CPU-модели иначе не останется места под промпт.
+    """
+    return min(OUTPUT_RESERVE[op], max(1, ctx_total // 2))
 # Доли заполнения доступного входа для architecture-задачи.
 ARCH_SHARES = {"system": 0.12, "repo_map": 0.25, "evidence": 0.45, "dynamic": 0.10, "history": 0.08}
 
@@ -87,8 +119,9 @@ def plan_budget(
         shares: доли; по умолчанию ARCH_SHARES.
     """
     shares = shares or ARCH_SHARES
-    out_res = OUTPUT_RESERVE[op]
-    avail = max(0, ctx_total - out_res - SAFETY_TOKENS)
+    # output_reserve уже включает SAFETY_TOKENS (cap + safety).
+    out_res = output_reserve(op, ctx_total)
+    avail = max(0, ctx_total - out_res)
 
     slots: dict[str, int] = {}
     overflow: dict[str, int] = {}

@@ -31,6 +31,7 @@ from agents.ollama_client import (
 )
 from agents.tool_call_parser import extract_tool_calls
 from agents.tool_dialects import detect_dialect
+from core.budget import output_cap
 
 if TYPE_CHECKING:
     from agents.slm_optimizer import OptimizedParams
@@ -345,6 +346,13 @@ class LocalLLMClient:
 
     # --- Основной чат ---
 
+    def _resolve_max_tokens(self, op_type: str | None, options: Any | None) -> int:
+        """Потолок генерации: явный `options.num_predict` > таблица `OpType` > конфиг."""
+        explicit = getattr(options, "num_predict", None) if options is not None else None
+        if explicit is not None:
+            return int(explicit)
+        return output_cap(op_type, self.max_tokens)
+
     async def chat(
         self,
         model: str,
@@ -366,10 +374,9 @@ class LocalLLMClient:
         temperature = (
             _TEMPERATURE_BY_OP.get(op_type, _DEFAULT_TEMPERATURE) if op_type else _DEFAULT_TEMPERATURE
         )
-        max_tokens = self.max_tokens
+        max_tokens = self._resolve_max_tokens(op_type, options)
         if options:
             temperature = getattr(options, "temperature", temperature)
-            max_tokens = getattr(options, "num_predict", self.max_tokens)
 
         chat_messages = self._fit_messages(chat_messages, reserve_tokens=max_tokens + 64)
 

@@ -275,27 +275,24 @@ gpt-oss: harmony-каналы (`<|channel|>…to=functions…<|message|>`).
 - [x] `agents/diagram.py::_short` — удалена мёртвая строка `if "::" in … else False: pass`;
       неиспользуемая `_esc` удалена.
 
-### 4.6.E Единый контур output-бюджета (`max_tokens`) — `[ ]`
+### 4.6.E Единый контур output-бюджета (`max_tokens`) — `[x]`
 
 Единственный владелец темы «адаптивный max_tokens» (в 4.6.B и 11.7 — только ссылки).
-Проблема: размер ответа задаётся в четырёх несогласованных местах:
+Проблема: размер ответа задавался в четырёх несогласованных местах:
 `core/budget.OUTPUT_RESERVE` (резерв для расчёта ВХОДНОГО бюджета, SYNTHESIS=1100),
 `AppConfig.slm.max_tokens` (1024) → `LocalLLMClient.max_tokens` (реальный cap генерации),
-`ChatOptions.num_predict` (Ollama), `AgentContext.max_tokens` (4096, не используется).
+`ChatOptions.num_predict` (Ollama), `AgentContext.max_tokens` (4096, не использовался).
 Метода `Orchestrator._synthesize` нет — синтез идёт через `_gen(OpType.SYNTHESIS)`.
-Поднять только cap → `_fit_messages`/`plan_budget` не урежут промпт под окно →
-переполнение; поднять только reserve → ответы по-прежнему обрежутся на 1024.
-- [ ] Один источник значений: `OUTPUT_CAP: dict[OpType, int]` рядом с `OUTPUT_RESERVE`
-      (или пара значений в одной таблице), брать оба из одного места.
-- [ ] Проброс cap: `LocalLLMClient.chat` / `OllamaClient.chat` берут cap по `op_type`
-      (приоритет: явный `options.num_predict` > таблица > конфиг).
-- [ ] Согласовать `plan_budget.available_input` и `_fit_messages.reserve_tokens`:
-      reserve ≥ cap + safety, иначе промпт не помещается под окно.
-- [ ] Удалить неиспользуемое `AgentContext.max_tokens` либо связать с таблицей.
-      Стартовые значения (уточнить по 4.7.B): classify 64, plan 256, tool_call 192,
-      critique 192, module_summary 768, synthesis 3072, regen 2048.
-      Тесты: `tests/core/test_output_budget.py` (reserve ≥ cap для каждого OpType),
-      `tests/agents/test_max_tokens_by_op.py`.
+- [x] Один источник значений: `OUTPUT_CAP: dict[OpType, int]`, `OUTPUT_RESERVE`
+      выводится из него (`cap + SAFETY_TOKENS`), `output_cap()` / `output_reserve()`.
+- [x] Проброс cap: `LocalLLMClient._resolve_max_tokens` / `OllamaClient.chat` берут cap
+      по `op_type` (приоритет: явный `options.num_predict` > таблица > конфиг).
+- [x] Согласованы `plan_budget.available_input` и `_fit_messages.reserve_tokens`:
+      reserve ≥ cap + safety (и ограничен половиной окна, чтобы на 4k оставался вход).
+- [x] Удалено неиспользуемое `AgentContext.max_tokens`. Значения: tool_call 1024
+      (write_file/apply_patch несут крупные аргументы), synthesis 3072, regen 2048,
+      module_summary 768, plan 256, critique 192, classify 64.
+      Тесты: `tests/core/test_output_budget.py`, `tests/agents/test_max_tokens_by_op.py`.
 
 
 ### 4.7.B Реальные прогоны benchmark — `[ ]`
@@ -1331,6 +1328,7 @@ Partial Result, кнопки «Продолжить» и «Стоп-крана»
 закрытых сетях, защита от случайных утечек). ✅ реализовано.
 4.6.E Единый контур output-бюджета (0.5–1 день) — единственный владелец
 «адаптивный max_tokens»; согласовать reserve ↔ cap ↔ budget (на него ссылаются 4.6.B и 11.7).
+✅ реализовано: `OUTPUT_CAP` → `OUTPUT_RESERVE`, cap по `op_type` в клиентах.
 4.6.B `op_type` в `AgentLoop` (0.5 дня) — temperature 0.35 для синтеза, 0.0 для
 tool_calls. Эффект заметен в research/coding, риск минимальный. ✅ реализовано.
 4.6.C `model_digest` (0.5 дня) — предотвращает ложный «tools supported» после
