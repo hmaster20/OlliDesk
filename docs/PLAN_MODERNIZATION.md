@@ -1026,17 +1026,16 @@ capabilities MCP проходят через `effective_policy`, audit log, `Eve
       Тест: `tests/core/test_strict_offline.py` (connect/connect_ex/create_connection/
       sendto/asyncio).
 
-### 11.7 Prompt Caching (стабильный префикс) — `[ ]`
+### 11.7 Prompt Caching (стабильный префикс) — `[~]`
 
-- [ ] Стабильный префикс: главный разрушитель кэша — не порядок секций, а счётчики в
-      НАЧАЛЕ промпта. `_build_system_prompt` кладёт в `pre`-блок строку «ТЕКУЩАЯ ИТЕРАЦИЯ: N …
-      Потрачено: T tok · S сек», меняющуюся каждый шаг; сверху `LocalLLMClient._prepare_messages`
-      дописывает `_LANGUAGE_INSTRUCTION`/`_FORMAT_INSTRUCTION`/tool-instruction (зависит от
-      реестра tools), а `_fit_messages` режет system при переполнении. Пока это так,
-      переупорядочивание map/rules/AGENTS.md не даст ничего.
-      Порядок работ: (1) вынести счётчики итераций/бюджета в ХВОСТ system или в отдельное
-      user-сообщение; (2) зафиксировать порядок неизменяемых инструкций; (3) только затем
-      упорядочить `project_map`/`rules.md`/`AGENTS.md` и хэшировать их для проверки.
+- [x] Стабильный префикс (частично): счётчики итераций/бюджета и прогресс исследования
+      вынесены из начала system-промпта в хвост (`_build_system_prompt`: `tail` после
+      переменных секций; `_assemble_prompt/_fit_sections` учитывают хвост). Порядок
+      неизменяемых инструкций зафиксирован (`pre`: base + tool-instruction + research
+      protocol + mode hint + project block), порядок проектных секций фиксирован
+      (`agents/rules/map/git/rag/hypotheses/memory`). `stable_prompt_prefix()` +
+      `tests/agents/test_prompt_cache_prefix.py` фиксируют инвариант «префикс одинаков
+      на шагах одного run()». Осталось: хэшировать префикс для проверки/метрик.
 - [ ] Дисковый KV-кэш: ключ обязан включать digest модели + `n_ctx` + хэш префикса
       токенов, иначе после смены модели (12.3) или окна будет отдан чужой KV → мусор на выходе.
       Приватность: KV содержит код проекта; хранить в `<проект>/.ollidesk/`, с retention и

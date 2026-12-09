@@ -483,29 +483,51 @@ def _project_block(context: AgentContext) -> str:
     return "\n".join(lines)
 
 
-def _assemble_prompt(pre: list[str], variable: list[tuple[str, str]]) -> str:
-    """Склеивает промпт: фиксированные блоки, переменные секции, языковая директива."""
-    return _SECTION_SEP.join(pre + [text for _, text in variable] + [_LANGUAGE_DIRECTIVE])
+def _assemble_prompt(
+    pre: list[str],
+    variable: list[tuple[str, str]],
+    tail: list[str] | tuple[str, ...] = (),
+) -> str:
+    """Склеивает промпт: неизменяемый префикс, переменные секции, динамический хвост.
+
+    Динамические блоки (итерация, бюджет, прогресс исследования) идут в хвост:
+    тогда стабильный префикс не меняется между шагами и llama.cpp переиспользует
+    KV-кэш (11.7).
+    """
+    return _SECTION_SEP.join(pre + [text for _, text in variable] + list(tail) + [_LANGUAGE_DIRECTIVE])
+
+
+def stable_prompt_prefix(
+    pre: list[str],
+    variable: list[tuple[str, str]],
+) -> str:
+    """Стабильная часть system-промпта (без итерации/бюджета/прогресса).
+
+    Используется для проверки KV-cache friendliness (11.7): эта строка должна
+    быть одинаковой на всех шагах одного run() при неизменном контексте.
+    """
+    return _SECTION_SEP.join(pre + [text for _, text in variable])
 
 
 def _fit_sections(
     pre: list[str],
     variable: list[tuple[str, str]],
     num_ctx: int,
+    tail: list[str] | tuple[str, ...] = (),
 ) -> list[tuple[str, str]]:
     """Урезает переменные секции, если промпт не влезает в бюджет окна модели."""
     if num_ctx <= 0 or not variable:
         return variable
     budget = system_prompt_char_budget(num_ctx)
-    if len(_assemble_prompt(pre, variable)) <= budget:
+    if len(_assemble_prompt(pre, variable, tail)) <= budget:
         return variable
 
     remaining = list(variable)
     for key in ("rag", "map", "rules", "agents", "hypotheses", "memory", "git"):
-        if len(_assemble_prompt(pre, remaining)) <= budget:
+        if len(_assemble_prompt(pre, remaining, tail)) <= budget:
             break
         others = [item for item in remaining if item[0] != key]
-        allowance = budget - len(_assemble_prompt(pre, others)) - len(_SECTION_SEP)
+        allowance = budget - len(_assemble_prompt(pre, others, tail)) - len(_SECTION_SEP)
         if allowance <= MIN_SECTION_CHARS:
             remaining = others
             continue
@@ -538,10 +560,21 @@ def _build_system_prompt(
     """
     base_prompt = context.system_prompt or "Ты — полезный AI-ассистент."
 
+    # 11.7: в `pre` — только блоки, не меняющиеся между шагами ReAct. Счётчики
+    # итераций/бюджета и прогресс исследования уходят в хвост (`tail`): иначе
+    # каждый шаг меняет НАЧАЛО system-промпта, и llama.cpp не может
+    # переиспользовать KV-кэш общего префикса.
     pre: list[str] = [base_prompt, _TOOL_USE_INSTRUCTION]
 
     if research_mode:
         pre.append(_RESEARCH_PROTOCOL)
+
+    pre.append(_MODE_HINTS.get(context.mode, _MODE_HINTS[AgentMode.CHAT]))
+    project_block = _project_block(context)
+    if project_block:
+        pre.append(project_block)
+
+    tail: list[str] = []
 
     if max_iterations > 0 and iteration >= 0:
         remaining = max_iterations - (iteration + 1)
@@ -567,7 +600,7 @@ def _build_system_prompt(
                 " ⚠️ Мало итераций или приближаешься к бюджету. Если данных "
                 "достаточно — переходи к финалу. Если нет — читай только важное."
             )
-        pre.append(iter_line)
+        tail.append(iter_line)
 
     if research_mode and state is not None:
         # Передаём iteration/max_iterations — phase_for использует их для
@@ -578,7 +611,7 @@ def _build_system_prompt(
             iteration=iteration,
             max_iterations=max_iterations,
         )
-        pre.append(_PHASE_HINTS[phase])
+        tail.append(_PHASE_HINTS[phase])
         progress_lines = [
             "ТВОЙ ПРОГРЕСС: " + state.summary() + ".",
             "Файлы, которые ты уже прочитал: " + state.read_files_preview(),
@@ -598,18 +631,22 @@ def _build_system_prompt(
                 "Прекрати его читать — переходи к финальному ответу или "
                 "используй search_codebase."
             )
-        pre.append("\n".join(progress_lines))
+        tail.append("\n".join(progress_lines))
 
-    pre.append(_MODE_HINTS.get(context.mode, _MODE_HINTS[AgentMode.CHAT]))
-    project_block = _project_block(context)
-    if project_block:
-        pre.append(project_block)
-
+    # Порядок фиксированный (11.7): стабильный префикс важнее «красоты».
+    # AGENTS.md/rules/map — проектный контекст; git/rag — сессионный;
+    # hypotheses/memory — динамика задачи.
     variable: list[tuple[str, str]] = []
-    if context.extra_rules:
-        variable.append(("rules", f"Дополнительные правила:\n{context.extra_rules}"))
     if context.agents_context:
         variable.append(("agents", f"Контекст проекта (AGENTS.md):\n{context.agents_context}"))
+    if context.extra_rules:
+        variable.append(("rules", f"Дополнительные правила:\n{context.extra_rules}"))
+    if context.project_map:
+        variable.append(("map", context.project_map))
+    if context.git_context:
+        variable.append(("git", f"Git-контекст:\n{context.git_context}"))
+    if context.rag_context:
+        variable.append(("rag", f"Контекст из кодовой базы:\n{context.rag_context}"))
     if context.hypotheses:
         rendered = context.hypotheses.render_for_prompt()
         if rendered:
@@ -618,17 +655,10 @@ def _build_system_prompt(
     memory_block = _build_memory_block(context)
     if memory_block:
         variable.append(("memory", memory_block))
-    # 9.4: git-контекст.
-    if context.git_context:
-        variable.append(("git", f"Git-контекст:\n{context.git_context}"))
-    if context.project_map:
-        variable.append(("map", context.project_map))
-    if context.rag_context:
-        variable.append(("rag", f"Контекст из кодовой базы:\n{context.rag_context}"))
 
-    variable = _fit_sections(pre, variable, context.num_ctx)
+    variable = _fit_sections(pre, variable, context.num_ctx, tail)
 
-    return _assemble_prompt(pre, variable)
+    return _assemble_prompt(pre, variable, tail)
 
 
 # Подсказки модели при ошибке инструмента: дописываются в конец tool-сообщения,
