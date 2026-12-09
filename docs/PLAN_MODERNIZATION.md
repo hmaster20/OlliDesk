@@ -1050,9 +1050,11 @@ capabilities MCP проходят через `effective_policy`, audit log, `Eve
 
 Сейчас: `SessionManagerDialog` (9.6.4) — модалка, не панель; имён нет; переключение
 сессии не управляет проектом. Сессии без проекта используют `project_path="global"`.
-- [ ] `[предусловие]` Безопасная отмена индексации (2.3, блокер): без generation-счётчика
+- [x] `[предусловие]` Безопасная отмена индексации (2.3, блокер): без generation-счётчика
       в `IndexingController` переключение проекта запишет состояние старого проекта в
       `project_state.json` нового. До этой правки переключение сессий включать нельзя.
+      Закрыто коммитом `b06dca6`: generation/sender/detach в `ui/indexing_controller.py`;
+      preflight-сверка — `docs/UI_PREFLIGHT.md` (п. 7).
 - [ ] `[предусловие]` `SessionStore.create_session` генерирует id с точностью до секунды
       (`session_%Y%m%d_%H%M%S`) → две «новые сессии» в одну секунду дают IntegrityError по
       PRIMARY KEY. Добавить суффикс (uuid4 hex[:6]) до появления кнопки «Новая сессия».
