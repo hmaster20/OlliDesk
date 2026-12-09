@@ -464,6 +464,94 @@ class SessionStore:
             {"id": r[0], "name": r[1], "path": r[2], "pinned": bool(r[3]), "last_opened": r[4]} for r in rows
         ]
 
+    def ensure_project_for_path(self, path: str | Path, *, name: str | None = None) -> str | None:
+        """Создаёт/возвращает логический проект для каталога."""
+        raw = str(path or "").strip()
+        if not raw or raw == "global":
+            return None
+        norm = str(Path(raw))
+        now = datetime.now().isoformat()
+        with sqlite3.connect(self.db_path) as conn:
+            row = conn.execute(
+                "SELECT id FROM projects WHERE path = ? OR path = ? LIMIT 1", (raw, norm)
+            ).fetchone()
+            if row is not None:
+                pid = str(row[0])
+                conn.execute("UPDATE projects SET last_opened = ? WHERE id = ?", (now, pid))
+                conn.commit()
+                return pid
+            pid = f"proj_{uuid.uuid4().hex[:12]}"
+            conn.execute(
+                "INSERT INTO projects (id, name, path, pinned, last_opened) VALUES (?, ?, ?, 0, ?)",
+                (pid, (name or Path(raw).name or raw).strip(), raw, now),
+            )
+            conn.commit()
+            return pid
+
+    def create_project(self, name: str, *, path: str | None = None) -> str:
+        """Создаёт логический проект (группу чатов), опционально привязанный к каталогу."""
+        pid = f"proj_{uuid.uuid4().hex[:12]}"
+        now = datetime.now().isoformat()
+        clean_path = (path or "").strip() or None
+        with sqlite3.connect(self.db_path) as conn:
+            conn.execute(
+                "INSERT INTO projects (id, name, path, pinned, last_opened) VALUES (?, ?, ?, 0, ?)",
+                (pid, (name or "Проект").strip(), clean_path, now),
+            )
+            conn.commit()
+        return pid
+
+    def rename_project(self, project_id: str, name: str) -> None:
+        with sqlite3.connect(self.db_path) as conn:
+            conn.execute("UPDATE projects SET name = ? WHERE id = ?", ((name or "").strip(), project_id))
+            conn.commit()
+
+    def set_session_project(self, session_id: str, project_id: str | None) -> None:
+        """Перемещает сессию между логическими проектами.
+
+        Если у проекта есть путь каталога, синхронизирует `project_path`
+        (legacy-колонка хранит путь каталога). Для проекта без каталога
+        оставляет `project_path='global'`.
+        """
+        now = datetime.now().isoformat()
+        with sqlite3.connect(self.db_path) as conn:
+            project_path = "global"
+            if project_id:
+                row = conn.execute("SELECT path FROM projects WHERE id = ?", (project_id,)).fetchone()
+                if row is not None and row[0]:
+                    project_path = str(row[0])
+            conn.execute(
+                "UPDATE sessions SET project_id = ?, project_path = ?, updated_at = ? WHERE id = ?",
+                (project_id, project_path, now, session_id),
+            )
+            conn.commit()
+
+    def get_session(self, session_id: str) -> SessionInfo | None:
+        with sqlite3.connect(self.db_path) as conn:
+            row = conn.execute(
+                """
+                SELECT s.id, s.project_path, s.created_at, s.updated_at,
+                       COALESCE(s.title, ''), COALESCE(s.last_mode, ''), s.project_id,
+                       COALESCE(p.name, '')
+                FROM sessions s
+                LEFT JOIN projects p ON p.id = s.project_id
+                WHERE s.id = ?
+                """,
+                (session_id,),
+            ).fetchone()
+        if row is None:
+            return None
+        return SessionInfo(
+            id=row[0],
+            project_path=row[1],
+            created_at=datetime.fromisoformat(row[2]),
+            updated_at=datetime.fromisoformat(row[3]),
+            title=row[4] or "",
+            last_mode=row[5] or "",
+            project_id=row[6],
+            project_name=row[7] or "",
+        )
+
     def delete_session(self, session_id: str) -> None:
         with sqlite3.connect(self.db_path) as conn:
             conn.execute("DELETE FROM messages WHERE session_id = ?", (session_id,))
