@@ -45,6 +45,7 @@ class SessionManagerDialog(QDialog):
         self.session_store = session_store
         self.chat_panel = chat_panel
         self._current_session_id: str | None = None
+        self._external_load = False
 
         # [9.11] Ресурс «список сессий». При обновлении (`refresh`)
         # таблица не мигает: рендерим `latest`, пока идёт refresh.
@@ -60,8 +61,8 @@ class SessionManagerDialog(QDialog):
         # --- Слева: таблица сессий ---
         left = QVBoxLayout()
         self.table = QTableWidget()
-        self.table.setColumnCount(4)
-        self.table.setHorizontalHeaderLabels(["ID", "Проект", "Создана", "Обновлена"])
+        self.table.setColumnCount(5)
+        self.table.setHorizontalHeaderLabels(["ID", "Название", "Каталог/группа", "Создана", "Обновлена"])
         self.table.horizontalHeader().setSectionResizeMode(QHeaderView.ResizeMode.Stretch)
         self.table.setEditTriggers(QTableWidget.EditTrigger.NoEditTriggers)
         self.table.setSelectionBehavior(QTableWidget.SelectionBehavior.SelectRows)
@@ -151,28 +152,23 @@ class SessionManagerDialog(QDialog):
             if self._sessions_resource.loaded():
                 sessions = self._sessions_resource.value_or([])
                 self.table.setRowCount(len(sessions))
-                for i, s in enumerate(sessions):
-                    self.table.setItem(i, 0, QTableWidgetItem(s.id))
-                    self.table.setItem(i, 1, QTableWidgetItem(s.project_path))
-                    self.table.setItem(
-                        i,
-                        2,
-                        QTableWidgetItem(s.created_at.strftime("%Y-%m-%d %H:%M")),
-                    )
-                    self.table.setItem(
-                        i,
-                        3,
-                        QTableWidgetItem(s.updated_at.strftime("%Y-%m-%d %H:%M")),
-                    )
+                for i, session in enumerate(sessions):
+                    title = session.title or "(без названия)"
+                    group = session.project_name or session.project_path or "global"
+                    self.table.setItem(i, 0, QTableWidgetItem(session.id))
+                    self.table.setItem(i, 1, QTableWidgetItem(title))
+                    self.table.setItem(i, 2, QTableWidgetItem(group))
+                    self.table.setItem(i, 3, QTableWidgetItem(session.created_at.strftime("%Y-%m-%d %H:%M")))
+                    self.table.setItem(i, 4, QTableWidgetItem(session.updated_at.strftime("%Y-%m-%d %H:%M")))
                 if self.table.rowCount() > 0:
                     self.table.selectRow(0)
             elif self._sessions_resource.is_loading_first_time():
                 self.table.setRowCount(1)
-                self.table.setSpan(0, 0, 1, 4)
+                self.table.setSpan(0, 0, 1, 5)
                 self.table.setItem(0, 0, QTableWidgetItem("Загрузка сессий…"))
             else:
                 self.table.setRowCount(1)
-                self.table.setSpan(0, 0, 1, 4)
+                self.table.setSpan(0, 0, 1, 5)
                 err = type(self._sessions_resource.error).__name__ if self._sessions_resource.error else "?"
                 self.table.setItem(0, 0, QTableWidgetItem(f"Ошибка загрузки: {err}"))
         finally:
@@ -206,6 +202,11 @@ class SessionManagerDialog(QDialog):
     def _load_selected(self) -> None:
         session_id = self._selected_session_id()
         if session_id is None:
+            return
+        self._current_session_id = session_id
+        # Если внешний контроллер управляет переключением (12.1), не трогаем чат здесь.
+        if self._external_load:
+            self.accept()
             return
         history = self.session_store.get_history(session_id, limit=1000)
         self.chat_panel.set_session_id(session_id)

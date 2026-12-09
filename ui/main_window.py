@@ -1000,15 +1000,68 @@ class MainWindow(QMainWindow):
                 save_config(self.config)
                 self.menu_bar.set_recent_projects(self.config.recent_projects)
 
+    def _close_project(self) -> None:
+        """Закрывает каталог проекта, не удаляя историю и сессии."""
+        try:
+            self.indexing_controller.stop()
+        except Exception:
+            logger.debug("Не удалось остановить индексацию при закрытии проекта", exc_info=True)
+
+        self.project_path = None
+        self.vector_store = None
+        self.indexer = FileIndexer(self.config, None)
+
+        try:
+            self.file_tree_controller.set_project_root(None)
+        except Exception:
+            logger.debug("Не удалось очистить дерево каталога", exc_info=True)
+
+        self.project_label.setText("Проект: не выбран")
+        self.project_title_label.setText("Проект")
+        self.branch_label.setText("")
+        self.reindex_btn.setVisible(False)
+        self.reindex_btn.setEnabled(False)
+
+        self.indexing_controller._generation += 1  # noqa: SLF001 — инвалидация старых сигналов
+        if self.indexing_controller._indexing_thread is not None:  # noqa: SLF001
+            self.indexing_controller._detach_thread(  # noqa: SLF001
+                self.indexing_controller._indexing_thread  # noqa: SLF001
+            )
+            self.indexing_controller._indexing_thread = None  # noqa: SLF001
+        self.indexing_controller._project_path = None  # noqa: SLF001
+        self.indexing_controller._previous_state = {}  # noqa: SLF001
+        self.indexing_controller._state_to_save = None  # noqa: SLF001
+        self._on_index_progress(0, 0)
+
+        if self.chat_panel is not None:
+            self.chat_panel.set_vector_store(None)
+            self.chat_panel.set_project_root("")
+            self.chat_panel.set_project_open(False)
+            try:
+                self.chat_panel.reset_pipeline()
+            except Exception:
+                logger.debug("Не удалось сбросить пайплайн при закрытии каталога", exc_info=True)
+            self.chat_panel._sync_dashboard()
+
+        self._update_window_title()
+
     def _do_open_project(self, project_path: Path) -> None:
         """Внутренняя логика открытия проекта (без диалога)."""
         self.project_path = project_path
         logger.info(f"Открыт проект: {self.project_path}")
+        project_str = str(self.project_path)
+        logical_project_id: str | None = None
+        try:
+            logical_project_id = self.session_store.ensure_project_for_path(
+                self.project_path,
+                name=self.project_path.name,
+            )
+        except Exception:
+            logger.debug("Не удалось зарегистрировать логический проект", exc_info=True)
         self.project_label.setText(f"Проект: {self.project_path.name}")
         self.file_tree_controller.set_project_root(self.project_path)
         self.project_title_label.setText(self.project_path.name)
         self._update_window_title()
-        project_str = str(self.project_path)
         is_first_open = project_str not in (self.config.recent_projects or [])
         try:
             from core.config import load_config as _load_cfg
@@ -1053,12 +1106,16 @@ class MainWindow(QMainWindow):
         )
         self.chat_panel.set_vector_store(self.vector_store)
         self.indexer = FileIndexer(self.config, self.project_path)
-        sessions = self.session_store.list_sessions(str(project_path))
+        sessions = self.session_store.list_sessions(project_str)
+        if not sessions and logical_project_id:
+            sessions = self.session_store.list_sessions(project_id=logical_project_id)
         if sessions:
             last = sessions[0]  # уже отсортированы по updated_at DESC
             history = self.session_store.get_history(last.id, limit=1000)
             self.chat_panel.set_session_id(last.id)
             self.chat_panel.load_history(history)
+            if last.last_mode:
+                self.chat_panel.set_mode_by_name(last.last_mode)
 
         self.chat_panel.set_project_root(str(self.project_path))
         self.chat_panel.set_project_open(True)
@@ -1077,7 +1134,7 @@ class MainWindow(QMainWindow):
         else:
             if self.config.last_model:
                 self.chat_panel.set_model(self.config.last_model)
-            if self.config.last_mode:
+            if self.config.last_mode and not (sessions and sessions[0].last_mode):
                 self.chat_panel.set_mode_by_name(self.config.last_mode)
         try:
             from state.project_settings import snapshot_git_state
@@ -1821,7 +1878,46 @@ class MainWindow(QMainWindow):
         from ui.dialogs.session_manager_dialog import SessionManagerDialog
 
         dlg = SessionManagerDialog(self.session_store, self.chat_panel, self)
-        dlg.exec()
+        dlg._external_load = True  # noqa: SLF001
+        if not dlg.exec():
+            return
+        session_id = getattr(dlg, "_current_session_id", None)
+        if session_id:
+            self._load_session_by_id(session_id)
+
+    def _load_session_by_id(self, session_id: str) -> None:
+        """Загружает сессию и переключает каталог проекта при необходимости."""
+        session = self.session_store.get_session(session_id)
+        if session is None:
+            return
+
+        target_path = session.project_path or "global"
+        project = self.session_store.get_project(session.project_id) if session.project_id else None
+        if project and project.get("path"):
+            target_path = str(project["path"])
+
+        if target_path != "global":
+            target = Path(target_path)
+            if not target.exists():
+                QMessageBox.warning(
+                    self,
+                    "Каталог недоступен",
+                    f"Каталог сессии не найден:\n{target}",
+                )
+                return
+            if self.project_path != target:
+                self._do_open_project(target)
+        elif self.project_path is not None:
+            # Сессия без каталога: закрываем каталог, оставляем чат/историю.
+            self._close_project()
+
+        # После возможного переключения каталога явно восстанавливаем выбранную
+        # сессию: `_do_open_project` открывает последнюю по времени, а не эту.
+        history = self.session_store.get_history(session_id, limit=1000)
+        self.chat_panel.set_session_id(session_id)
+        self.chat_panel.load_history(history)
+        if session.last_mode:
+            self.chat_panel.set_mode_by_name(session.last_mode)
 
     def _open_permissions(self) -> None:
         """Открывает Permissions Dashboard."""

@@ -1312,6 +1312,11 @@ class ChatPanel(QWidget, BackendsMixin, ResearchMixin, OllamaModelsMixin):
         # Ollama-ограничение по tools живёт в OllamaModelsMixin.
         if self._ollama_mode_guard(index):
             return
+        if self._session_id:
+            try:
+                self.session_store.set_last_mode(self._session_id, mode)
+            except Exception:
+                logger.debug("Не удалось сохранить last_mode сессии", exc_info=True)
         self.mode_changed.emit(mode)
         self._emit_settings_changed()
 
@@ -1419,7 +1424,20 @@ class ChatPanel(QWidget, BackendsMixin, ResearchMixin, OllamaModelsMixin):
     def _create_session(self):
         if not self._session_id:
             project_path = self.project_root if self.project_root else "global"
-            self._session_id = self.session_store.create_session(project_path)
+            project_id = None
+            try:
+                project_id = (
+                    self.session_store.ensure_project_for_path(project_path)
+                    if project_path != "global"
+                    else None
+                )
+            except Exception:
+                logger.debug("Не удалось привязать сессию к логическому проекту", exc_info=True)
+            self._session_id = self.session_store.create_session(
+                project_path,
+                last_mode=self._mode_name(),
+                project_id=project_id,
+            )
 
     def _toggle_send_stop(self):
         if self._generating:

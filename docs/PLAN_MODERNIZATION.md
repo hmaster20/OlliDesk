@@ -1046,7 +1046,7 @@ capabilities MCP проходят через `effective_policy`, audit log, `Eve
 
 ## Фаза 12 — Сессии, режимы и ленивая загрузка
 
-### 12.1 Сквозные сессии и правая панель — `[ ]`
+### 12.1 Сквозные сессии и правая панель — `[~]`
 
 Сейчас: `SessionManagerDialog` (9.6.4) — модалка, не панель; имён нет; переключение
 сессии не управляет проектом. Сессии без проекта используют `project_path="global"`.
@@ -1055,31 +1055,28 @@ capabilities MCP проходят через `effective_policy`, audit log, `Eve
       `project_state.json` нового. До этой правки переключение сессий включать нельзя.
       Закрыто коммитом `b06dca6`: generation/sender/detach в `ui/indexing_controller.py`;
       preflight-сверка — `docs/UI_PREFLIGHT.md` (п. 7).
-- [ ] `[предусловие]` `SessionStore.create_session` генерирует id с точностью до секунды
+- [x] `[предусловие]` `SessionStore.create_session` генерирует id с точностью до секунды
       (`session_%Y%m%d_%H%M%S`) → две «новые сессии» в одну секунду дают IntegrityError по
-      PRIMARY KEY. Добавить суффикс (uuid4 hex[:6]) до появления кнопки «Новая сессия».
-- [ ] `SessionStore`: колонки `title TEXT`, `last_mode TEXT` (миграция через
-      `PRAGMA table_info` — паттерн есть в `messages`, повторить для `sessions`); обновить
-      `SessionInfo` и `list_sessions`. Авто-имя: первые ~48 символов первого user-запроса;
-      переименование (F2/контекстное меню).
-- [ ] Реестр проектов (логические группы): таблица `projects(id, name, path, pinned,
-      last_opened)` в `~/.ollidesk/sessions.db`; `sessions.project_id` + миграция
-      `project_path` → `project_id` («global» → без проекта; существующие пути →
-      авто-созданный проект с именем каталога и привязанным path). Проект может жить
-      без каталога (path=NULL): только группа чатов.
-- [ ] Панель сессий — СЛЕВА; UI/раскладка/группы — 12.4. Здесь только данные и
-      семантика: список, поиск, новая/переименовать/удалить/экспорт/переместить между
-      проектами — переиспользовать логику диалога, не дублировать.
-- [ ] Семантика переключения: `session.project_id` → `projects.path`; путь пуст →
-      новый `MainWindow._close_project()` (стоп индексации, `vector_store=None`,
-      дерево `None`, `chat_panel.set_project_root("")`, `reset_pipeline`, сброс
-      RAG/map, дашборд); иначе `_do_open_project(path)` БЕЗ сброса истории +
-      `load_history`. Legacy-сессии без project_id читаются через project_path.
-- [ ] Нейминг в данных: `project_path` хранит путь КАТАЛОГА; «проект» в новых
-      строках/сущностях = логическая группа. Колонки и ключи не переименовывать.
-- [ ] Инвариант: режим — представление, сессия — контекст; смена Chat/Agent не создаёт
-      новую сессию. Стык с 2.8: единый `ChatService.build_agent_context` при переключении.
-      Тесты: `tests/state/test_session_titles.py`, `tests/ui/test_session_switch.py`, миграция.
+      PRIMARY KEY. Добавлен суффикс `uuid4 hex[:6]` (`f7dab4b`).
+- [x] `SessionStore`: колонки `title TEXT`, `last_mode TEXT` (миграция через
+      `PRAGMA table_info`); `SessionInfo` и `list_sessions` обновлены. Авто-имя — первые
+      ~48 символов первого user-запроса; смена режима сохраняет `last_mode` (`f7dab4b`).
+- [x] Реестр проектов (логические группы): таблица `projects(id, name, path, pinned,
+      last_opened)`; `sessions.project_id` + миграция `project_path` → `project_id`
+      («global» → без проекта; существующие пути → авто-созданный проект). Проект может
+      жить без каталога (`e369d9e`).
+- [x] Семантика переключения: `session.project_id` → `projects.path`; путь пуст →
+      `MainWindow._close_project()` (стоп индексации, `vector_store=None`, дерево `None`,
+      `chat_panel.set_project_root("")`, `reset_pipeline`); иначе `_do_open_project(path)`
+      + явный `load_history` выбранной сессии. Legacy-сессии читаются через `project_path`.
+      `SessionManagerDialog` делегирует переключение `MainWindow._load_session_by_id`.
+- [x] Нейминг в данных: `project_path` хранит путь КАТАЛОГА; «проект» в новых
+      строках/сущностях = логическая группа. Колонки и ключи не переименовывались.
+- [x] Инвариант: режим — представление, сессия — контекст; смена Chat/Agent не создаёт
+      новую сессию (проверено `tests/ui/test_session_switch.py`).
+- [ ] Панель сессий — СЛЕВА (UI/раскладка/группы, поиск, переименование через F2) —
+      перенесено в 12.4; данные и семантика готовы.
+
 
 ### 12.2 Отключить автозагрузку SLM (ленивая загрузка) — `[x]`
 
