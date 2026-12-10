@@ -4,7 +4,7 @@
 переключении в верхней панели чата. Влияет на:
 
   * `ToolPolicy` каждого инструмента (auto/ask_first/excluded);
-  * `AgentMode` (chat/plan/agent);
+  * `AgentMode` (chat/agent; legacy plan нормализуется в agent);
   * флаг RAG (включён/выключен);
   * системный промпт профиля (дополнение к роли);
   * флаг «показывать размышления»;
@@ -15,7 +15,7 @@
 Поле `id` должно быть уникальным.
 
 Не путать с `Role` (роль модели: chat/embed/apply) и `AgentMode`
-(режим: chat/plan/agent) — это ортогональные вещи.
+(режим: chat/agent) — это ортогональные вещи.
 """
 
 from __future__ import annotations
@@ -76,7 +76,15 @@ class ProfileConfig(BaseModel):
     description: str = ""
     builtin: bool = False
 
-    agent_mode: Literal["chat", "plan", "agent"] = "agent"
+    agent_mode: Literal["chat", "agent"] = "agent"
+
+    @field_validator("agent_mode", mode="before")
+    @classmethod
+    def _normalize_legacy_mode(cls, value: object) -> object:
+        """12.3: legacy ``plan`` из старых конфигов → ``agent``."""
+        if isinstance(value, str) and value.strip().lower() == "plan":
+            return "agent"
+        return value
 
     rag_enabled: bool = True
     rag_categories: list[Literal["code", "docs"]] = Field(default_factory=lambda: ["code"])
@@ -190,7 +198,7 @@ _DEFAULT_PROFILES: list[dict] = [
             "Запись файлов, git и shell — запрещены. RAG по документации "
             "и коду. Подходит для анализа статей, отчётов, ТЗ."
         ),
-        "agent_mode": "plan",
+        "agent_mode": "agent",
         "rag_enabled": True,
         "rag_categories": ["docs", "code"],
         "show_reasoning": True,

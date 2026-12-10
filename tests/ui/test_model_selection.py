@@ -85,7 +85,7 @@ def test_mode_change_omits_model_when_slm_active(panel, monkeypatch):
     monkeypatch.setattr(panel._router, "_active_backend", BackendType.LOCAL_SLM)
     captured = _capture_settings(panel)
 
-    panel.set_mode_by_name("plan")
+    panel.set_mode_by_name("chat")
     panel.set_mode_by_name("agent")
 
     # set_mode_by_name → mode_combo.setCurrentIndex → _on_mode_changed →

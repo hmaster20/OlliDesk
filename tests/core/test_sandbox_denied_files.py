@@ -149,3 +149,48 @@ def test_contains_blocks_secret(project: Path) -> None:
 def test_contains_allows_normal(project: Path) -> None:
     r = SandboxedPathResolver(project)
     assert r.contains(project / "normal.py") is True
+
+
+# ---------------------------------------------------------------------------
+# root=None — глобальный Chat: секреты всё равно запрещены (12.3)
+# ---------------------------------------------------------------------------
+
+
+def test_resolve_without_root_blocks_secret(tmp_path: Path) -> None:
+    secret = tmp_path / ".env"
+    secret.write_text("TOKEN=abc123", encoding="utf-8")
+    r = SandboxedPathResolver(None)
+    assert r.resolve(secret) is None
+
+
+def test_resolve_without_root_blocks_pem(tmp_path: Path) -> None:
+    pem = tmp_path / "server.pem"
+    pem.write_text("key", encoding="utf-8")
+    r = SandboxedPathResolver(None)
+    assert r.resolve(pem) is None
+
+
+def test_resolve_without_root_blocks_dot_git(tmp_path: Path) -> None:
+    r = SandboxedPathResolver(None)
+    assert r.resolve(tmp_path / ".git" / "config") is None
+
+
+def test_resolve_without_root_allows_normal(tmp_path: Path) -> None:
+    normal = tmp_path / "normal.py"
+    normal.write_text("print(1)", encoding="utf-8")
+    r = SandboxedPathResolver(None)
+    assert r.resolve(normal) is not None
+
+
+def test_resolve_without_root_allow_sensitive_still_blocks_dot_git(tmp_path: Path) -> None:
+    r = SandboxedPathResolver(None)
+    assert r.resolve(tmp_path / ".env", allow_sensitive=True) is not None
+    assert r.resolve(tmp_path / ".git" / "config", allow_sensitive=True) is None
+
+
+def test_contains_without_root_blocks_secret(tmp_path: Path) -> None:
+    secret = tmp_path / ".env"
+    secret.write_text("x", encoding="utf-8")
+    r = SandboxedPathResolver(None)
+    assert r.contains(secret) is False
+    assert r.contains(tmp_path / "normal.py") is True

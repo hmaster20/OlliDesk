@@ -4,7 +4,7 @@ from pathlib import Path
 
 import yaml
 from loguru import logger
-from pydantic import BaseModel
+from pydantic import BaseModel, field_validator
 
 
 class ProjectSettings(BaseModel):
@@ -33,6 +33,15 @@ class ProjectSettings(BaseModel):
     git_branch: str = ""
     git_hash: str = ""
     git_last_sync: str = ""  # ISO timestamp
+
+    @field_validator("mode")
+    @classmethod
+    def _normalize_mode(cls, value: str) -> str:
+        """12.3: убирает legacy ``plan`` из старых project_settings."""
+        mode = (value or "").strip().lower()
+        if mode == "plan":
+            return "agent"
+        return mode if mode in {"chat", "agent"} else "agent"
 
     def save(self, project_path: Path) -> None:
         """Сохраняет настройки в .ollidesk/project_settings.yaml."""

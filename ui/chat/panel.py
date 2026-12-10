@@ -18,6 +18,7 @@ from loguru import logger
 from PySide6.QtCore import QEvent, QObject, Qt, QThread, QTimer, Signal, Slot
 from PySide6.QtGui import QDragEnterEvent, QDropEvent, QKeyEvent, QTextCursor
 from PySide6.QtWidgets import (
+    QCheckBox,
     QComboBox,
     QDialog,
     QHBoxLayout,
@@ -89,6 +90,13 @@ from ui.chat.threads import (
     _OllamaCheckThread,
     _SLMLoadThread,
 )
+from ui.mode_presets import (
+    MODE_UI_ORDER,
+    mode_from_index,
+    mode_index,
+    normalize_mode,
+    preset_for_mode,
+)
 from ui.widgets.auto_scroll import AutoScrollArea
 from ui.widgets.collapsed_placeholder import CollapsedPlaceholder
 from ui.widgets.command_completer import CommandCompleter
@@ -153,6 +161,7 @@ _RESTORE_BATCH = 40
 _COLLAPSE_BUFFER = 20
 
 # Явное описание режимов для тултипов селектора: что включено и почему.
+# 12.3: Plan убран из UI; порядок совпадает с `MODE_UI_ORDER` (chat, agent).
 _MODE_DESCRIPTIONS: dict[int, str] = {
     0: (
         "💬 Chat — обычный диалог с моделью.\n"
@@ -161,12 +170,6 @@ _MODE_DESCRIPTIONS: dict[int, str] = {
         "Ничего не меняет на диске. Подходит для вопросов и объяснений."
     ),
     1: (
-        "📋 Plan — исследование и планирование.\n"
-        "Инструменты только для чтения: обзор каталогов, чтение файлов, "
-        "поиск по коду.\n"
-        "Запись и Git недоступны — режим для составления плана без изменений."
-    ),
-    2: (
         "🤖 Agent — полный доступ.\n"
         "Все инструменты: чтение, запись файлов, Git-снапшоты, поиск, web.\n"
         "Может менять проект (операции записи подтверждаются)."
@@ -328,6 +331,9 @@ class ChatPanel(QWidget, BackendsMixin, ResearchMixin, OllamaModelsMixin):
         self._suppress_collapse: bool = False
 
         self._setup_ui()
+        # 12.3: пресет режима применяем после полной сборки UI; профиль
+        # больше не переключает режим.
+        self._ui_ready = True
         self._apply_initial_profile()
         self._update_model_selector_visibility()
         self._update_pipeline_status()
@@ -925,7 +931,27 @@ class ChatPanel(QWidget, BackendsMixin, ResearchMixin, OllamaModelsMixin):
         if _cfg_for_profiles is not None:
             self._profiles_selector = ProfilesSelector(_cfg_for_profiles)
             self._profiles_selector.profile_changed.connect(self._on_profile_changed)
+            # 12.3: профили как видимая сущность убраны — их семантика в
+            # пресетах Chat и тумблерах ниже.
+            self._profiles_selector.setVisible(False)
             top_bar.addWidget(self._profiles_selector)
+
+        # 12.3: тумблеры Chat вместо профилей. В Agent скрыты.
+        self.rag_toggle = QCheckBox("📚 Документы")
+        self.rag_toggle.setToolTip(
+            "Документы/RAG: чтение документов и кода, веб-поиск, гипотезы. "
+            "Запись, git и shell запрещены."
+        )
+        self.rag_toggle.toggled.connect(self._on_chat_toggle_changed)
+        self.clean_toggle = QCheckBox("💬 Чистый диалог")
+        self.clean_toggle.setToolTip("Только диалог: без инструментов и RAG.")
+        self.clean_toggle.toggled.connect(self._on_chat_toggle_changed)
+        self._chat_toggles = (self.rag_toggle, self.clean_toggle)
+        for toggle in self._chat_toggles:
+            toggle.setVisible(False)
+            top_bar.addWidget(toggle)
+        self._applying_chat_toggle = False
+        self._agent_dual_model: bool | None = None
 
         # [9.4] Кнопка «Возврат в Разработку» — видна только когда активен
         # не-development профиль. Возврат одним кликом.
@@ -941,9 +967,9 @@ class ChatPanel(QWidget, BackendsMixin, ResearchMixin, OllamaModelsMixin):
         self.back_to_development_btn.clicked.connect(self._back_to_development)
         top_bar.addWidget(self.back_to_development_btn)
 
-        role_label = QLabel("Роль:")
-        role_label.setStyleSheet("font-size: 13px; padding: 4px;")
-        top_bar.addWidget(role_label)
+        self.role_label = QLabel("Роль:")
+        self.role_label.setStyleSheet("font-size: 13px; padding: 4px;")
+        top_bar.addWidget(self.role_label)
 
         self.role_combo = QComboBox()
         self.role_combo.setMinimumWidth(180)
@@ -1037,15 +1063,14 @@ class ChatPanel(QWidget, BackendsMixin, ResearchMixin, OllamaModelsMixin):
         top_bar.addWidget(mode_label)
 
         self.mode_combo = QComboBox()
-        self.mode_combo.addItems(["💬 Chat", "📋 Plan", "🤖 Agent"])
+        self.mode_combo.addItems(["💬 Chat", "🤖 Agent"])
         for index, description in _MODE_DESCRIPTIONS.items():
             self.mode_combo.setItemData(index, description, Qt.ItemDataRole.ToolTipRole)
         self.mode_combo.setStyleSheet("font-size: 13px; padding: 4px;")
-        # ВАЖНО: connect ДО setCurrentIndex, чтобы `_on_mode_changed(2)`
-        # сам выставил tooltip для текущего элемента (иначе между
-        # setCurrentIndex(2) и connect tooltip остаётся от _MODE_DESCRIPTIONS[0]).
+        # ВАЖНО: connect ДО setCurrentIndex, чтобы `_on_mode_changed(1)`
+        # сам выставил tooltip для текущего элемента.
         self.mode_combo.currentIndexChanged.connect(self._on_mode_changed)
-        self.mode_combo.setCurrentIndex(2)
+        self.mode_combo.setCurrentIndex(mode_index("agent"))
         top_bar.addWidget(self.mode_combo)
 
         self.gear_btn = QPushButton("⚙")
@@ -1291,12 +1316,12 @@ class ChatPanel(QWidget, BackendsMixin, ResearchMixin, OllamaModelsMixin):
         return super().eventFilter(obj, event)
 
     def _current_mode_name(self) -> str:
-        mapping = {0: "Чат", 1: "План", 2: "Агент"}
-        return mapping.get(self.mode_combo.currentIndex(), "Чат")
+        names = {"chat": "Чат", "agent": "Агент"}
+        return names.get(self._current_mode().value, "Чат")
 
     def _current_mode(self) -> AgentMode:
-        mapping = {0: AgentMode.CHAT, 1: AgentMode.PLAN, 2: AgentMode.AGENT}
-        return mapping.get(self.mode_combo.currentIndex(), AgentMode.CHAT)
+        mode = mode_from_index(self.mode_combo.currentIndex())
+        return AgentMode.AGENT if mode == "agent" else AgentMode.CHAT
 
     def _add_tool_message(self, name: str, content: str, is_error: bool = False):
         prefix = "❌" if is_error else "🔧"
@@ -1306,8 +1331,7 @@ class ChatPanel(QWidget, BackendsMixin, ResearchMixin, OllamaModelsMixin):
         self._add_message("tool", display_text)
 
     def _on_mode_changed(self, index: int):
-        mapping = {0: "chat", 1: "plan", 2: "agent"}
-        mode = mapping.get(index, "chat")
+        mode = mode_from_index(index)
         self.mode_combo.setToolTip(_MODE_DESCRIPTIONS.get(index, ""))
         # Ollama-ограничение по tools живёт в OllamaModelsMixin.
         if self._ollama_mode_guard(index):
@@ -1317,8 +1341,83 @@ class ChatPanel(QWidget, BackendsMixin, ResearchMixin, OllamaModelsMixin):
                 self.session_store.set_last_mode(self._session_id, mode)
             except Exception:
                 logger.debug("Не удалось сохранить last_mode сессии", exc_info=True)
+        self._apply_mode_preset(mode)
         self.mode_changed.emit(mode)
         self._emit_settings_changed()
+
+    def _apply_mode_preset(self, mode: str) -> None:
+        """12.3: включает/выключает контроллеры под выбранный режим."""
+        preset = preset_for_mode(mode)
+        normalized = normalize_mode(mode)
+
+        if self._pipeline_selectors is not None:
+            if preset.allow_dual_model:
+                if self._agent_dual_model is not None:
+                    self._pipeline_selectors.set_dual_model(self._agent_dual_model)
+                    self._agent_dual_model = None
+            else:
+                if self._agent_dual_model is None:
+                    self._agent_dual_model = bool(self._pipeline_selectors._config.slm.dual_model)
+                self._pipeline_selectors.set_dual_model(False)
+            self._pipeline_selectors.setVisible(preset.show_pipeline_selectors)
+        if self._profiles_selector is not None:
+            self._profiles_selector.setVisible(preset.show_profiles_selector)
+        self.role_label.setVisible(preset.show_role_picker)
+        self.role_combo.setVisible(preset.show_role_picker)
+        self.project_tree_btn.setVisible(preset.show_project_tree_button)
+
+        for toggle in self._chat_toggles:
+            toggle.setVisible(normalized == "chat")
+        if normalized == "chat":
+            self._set_default_role()
+
+        if getattr(self, "_ui_ready", False):
+            self._apply_profile_for_mode(normalized)
+
+    def _apply_profile_for_mode(self, mode: str) -> None:
+        """Пресет Agent = development; Chat — по состоянию тумблеров."""
+        try:
+            from core.config import load_config as _load_cfg
+
+            cfg = _load_cfg()
+            profile_id = "development"
+            if mode == "chat":
+                if self.clean_toggle.isChecked():
+                    profile_id = "learning"
+                elif self.rag_toggle.isChecked():
+                    profile_id = "research"
+            profile = get_profile_by_id(cfg.profiles, profile_id)
+            if profile is None:
+                profile = get_default_profile(cfg.profiles)
+            self._apply_profile(profile, emit_signal=True)
+        except Exception:
+            logger.debug("Не удалось применить пресет режима", exc_info=True)
+
+    def _set_default_role(self) -> None:
+        """В Chat роль принудительно default — пикера нет."""
+        if not self.role_manager:
+            return
+        idx = self.role_combo.findData("default")
+        if idx >= 0:
+            self.role_combo.blockSignals(True)
+            self.role_combo.setCurrentIndex(idx)
+            self.role_combo.blockSignals(False)
+        self.current_role_id = "default"
+
+    def _on_chat_toggle_changed(self, _checked: bool) -> None:
+        """Тумблеры Chat: «Документы» (research) / «Чистый диалог» (learning)."""
+        if self._applying_chat_toggle or self._current_mode() != AgentMode.CHAT:
+            return
+        self._applying_chat_toggle = True
+        try:
+            sender = self.sender()
+            if sender is self.rag_toggle and self.rag_toggle.isChecked():
+                self.clean_toggle.setChecked(False)
+            elif sender is self.clean_toggle and self.clean_toggle.isChecked():
+                self.rag_toggle.setChecked(False)
+        finally:
+            self._applying_chat_toggle = False
+        self._apply_profile_for_mode("chat")
 
     def _emit_settings_changed(self):
         """Эмитит ``settings_changed`` с актуальным payload."""
@@ -1326,8 +1425,7 @@ class ChatPanel(QWidget, BackendsMixin, ResearchMixin, OllamaModelsMixin):
 
     def _settings_payload(self) -> dict:
         """Собирает актуальный payload для ``settings_changed`` (0.1.4)."""
-        mode_map = {0: "chat", 1: "plan", 2: "agent"}
-        payload: dict = {"mode": mode_map.get(self.mode_combo.currentIndex(), "chat")}
+        payload: dict = {"mode": mode_from_index(self.mode_combo.currentIndex())}
 
         # Отдаем модель активного бэкенда (Ollama или SLM)
         backend = self._router.active_backend
@@ -1345,9 +1443,7 @@ class ChatPanel(QWidget, BackendsMixin, ResearchMixin, OllamaModelsMixin):
         model = settings.get("model", "")
         if model:
             self.set_model(model)
-        mode = settings.get("mode", "chat")
-        mode_map = {"chat": 0, "plan": 1, "agent": 2}
-        idx = mode_map.get(mode, 0)
+        idx = mode_index(settings.get("mode", "chat"))
         if 0 <= idx < self.mode_combo.count():
             self.mode_combo.setCurrentIndex(idx)
         self._show_reasoning = bool(settings.get("show_reasoning", True))
@@ -1808,7 +1904,7 @@ class ChatPanel(QWidget, BackendsMixin, ResearchMixin, OllamaModelsMixin):
     def _update_mode_tooltips(self):
         if not self.prompt_manager:
             return
-        for index, mode in enumerate(["chat", "plan", "agent"]):
+        for index, mode in enumerate(MODE_UI_ORDER):
             prompt = self.prompt_manager.get_prompt(mode)
             if prompt:
                 short = prompt[:100] + "..." if len(prompt) > 100 else prompt
@@ -3117,10 +3213,12 @@ class ChatPanel(QWidget, BackendsMixin, ResearchMixin, OllamaModelsMixin):
         self._update_mode_tooltips()
 
     def set_mode_by_name(self, mode: str) -> None:
-        """Переключает режим по имени: 'chat' | 'plan' | 'agent'."""
-        mode_map = {"chat": 0, "plan": 1, "agent": 2}
-        idx = mode_map.get(mode, 2)
-        if 0 <= idx < self.mode_combo.count():
+        """Переключает режим по имени: ``chat`` | ``agent``.
+
+        Legacy ``plan`` нормализуется в ``agent`` (12.3).
+        """
+        idx = mode_index(mode)
+        if 0 <= idx < self.mode_combo.count() and self.mode_combo.currentIndex() != idx:
             self.mode_combo.setCurrentIndex(idx)
 
     def get_show_reasoning(self) -> bool:
@@ -3388,17 +3486,32 @@ class ChatPanel(QWidget, BackendsMixin, ResearchMixin, OllamaModelsMixin):
         self._update_pipeline_status()
 
     def _apply_initial_profile(self) -> None:
-        """Применяет профиль из конфига при старте приложения."""
+        """Стартовый пресет режима (12.3).
+
+        Профиль больше не задаёт режим: старый ``active_profile``
+        переводится в состояние Chat-тумблеров, а видимость контроллеров
+        определяется текущим режимом.
+        """
         try:
             from core.config import load_config as _load_cfg
 
             cfg = _load_cfg()
-            profile = get_profile_by_id(cfg.profiles, cfg.active_profile)
-            if profile is None:
-                profile = get_default_profile(cfg.profiles)
-            self._apply_profile(profile, emit_signal=False)
+            active = str(cfg.active_profile or "")
+            if active == "learning":
+                self._applying_chat_toggle = True
+                try:
+                    self.clean_toggle.setChecked(True)
+                finally:
+                    self._applying_chat_toggle = False
+            elif active == "research":
+                self._applying_chat_toggle = True
+                try:
+                    self.rag_toggle.setChecked(True)
+                finally:
+                    self._applying_chat_toggle = False
         except Exception as e:
-            logger.warning(f"Не удалось применить стартовый профиль: {e}")
+            logger.warning(f"Не удалось прочитать active_profile: {e}")
+        self._apply_mode_preset(mode_from_index(self.mode_combo.currentIndex()))
 
     def _apply_profile(
         self,
@@ -3422,16 +3535,9 @@ class ChatPanel(QWidget, BackendsMixin, ResearchMixin, OllamaModelsMixin):
             f"reasoning={profile.show_reasoning}"
         )
 
-        # 1. Режим.
-        mode_map = {"chat": 0, "plan": 1, "agent": 2}
-        idx = mode_map.get(profile.agent_mode, 2)
-        if 0 <= idx < self.mode_combo.count() and self.mode_combo.currentIndex() != idx:
-            self.mode_combo.blockSignals(True)
-            self.mode_combo.setCurrentIndex(idx)
-            self.mode_combo.blockSignals(False)
-            # Синхронизируем tooltip, т.к. blockSignals подавил
-            # `currentIndexChanged` → `_on_mode_changed` не вызвался.
-            self.mode_combo.setToolTip(_MODE_DESCRIPTIONS.get(idx, ""))
+        # 1. Режим. 12.3: профиль больше НЕ меняет Chat/Agent — режим
+        # управляется селектором и пресетом (`_apply_mode_preset`), а
+        # профиль влияет только на политики/RAG/reasoning/лимиты.
 
         # 2. show_reasoning.
         self._show_reasoning = bool(profile.show_reasoning)
@@ -3458,9 +3564,12 @@ class ChatPanel(QWidget, BackendsMixin, ResearchMixin, OllamaModelsMixin):
         if self._pipeline_selectors is not None:
             self._pipeline_selectors.set_active_profile(profile.id)
 
-        # 6. Кнопка «Возврат в Разработку» — видна только для не-development.
+        # 6. Кнопка «Возврат в Разработку» — только для не-development
+        # внутри Agent (в Chat профили/кнопка не показываются).
         if hasattr(self, "back_to_development_btn"):
-            self.back_to_development_btn.setVisible(profile.id != "development")
+            self.back_to_development_btn.setVisible(
+                profile.id != "development" and self._current_mode() == AgentMode.AGENT
+            )
 
         # 7. Синхронизация UI-индикаторов.
         if emit_signal:

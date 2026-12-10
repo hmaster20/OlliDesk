@@ -158,7 +158,6 @@ class ProfileEditorDialog(QDialog):
         behavior_form = QFormLayout(behavior_group)
         self.mode_combo = QComboBox()
         self.mode_combo.addItem("💬 Chat (только диалог)", "chat")
-        self.mode_combo.addItem("📋 Plan (read-only)", "plan")
         self.mode_combo.addItem("🤖 Agent (полный доступ)", "agent")
         behavior_form.addRow("Режим агента:", self.mode_combo)
 

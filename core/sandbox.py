@@ -90,8 +90,9 @@ class SandboxedPathResolver:
 
         Args:
             project_root: Корень проекта. Если ``None``, любые пути резолвятся
-                относительно cwd без ограничений (для тестов и инструментов,
-                работающих вне проекта).
+                относительно cwd без ограничения каталогом, но секретные имена
+                и служебные каталоги (`.git`, `.ollidesk`) по-прежнему
+                блокируются для чтения.
         """
         self._root: Path | None = Path(project_root).resolve() if project_root else None
 
@@ -131,6 +132,13 @@ class SandboxedPathResolver:
             return None
 
         if self._root is None:
+            # Глобальный Chat: песочницы каталога нет, но секреты и служебные
+            # каталоги остаются запрещены (иначе `read_file` читает `.env`
+            # откуда угодно — это дыра, а не фича).
+            if any(part in _DENIED_PARTS for part in resolved.parts):
+                return None
+            if not allow_sensitive and is_denied_file(resolved.name):
+                return None
             return resolved
 
         try:
@@ -147,7 +155,13 @@ class SandboxedPathResolver:
     def contains(self, path: Path) -> bool:
         """True, если путь внутри проекта и не в служебном/секретном каталоге."""
         if self._root is None:
-            return True
+            try:
+                resolved = path.resolve()
+            except OSError:
+                return False
+            if any(part in _DENIED_PARTS for part in resolved.parts):
+                return False
+            return not is_denied_file(resolved.name)
         try:
             rel = path.resolve().relative_to(self._root)
         except (ValueError, OSError):

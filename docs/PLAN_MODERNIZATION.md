@@ -1103,49 +1103,42 @@ _detect_and_load_slm`; `set_project_root → QTimer(1500, _ensure_orchestrator)`
 Предусловие для 12.3: Chat не должен поднимать парк Agent.
 Тест: `tests/ui/test_no_autoload.py` — старт приложения без единого вызова `Llama()` (мок).
 
-### 12.3 Пресеты Chat/Agent и судьба Plan — `[ ]`
+### 12.3 Пресеты Chat/Agent и судьба Plan — `[~]`
 
 4.7.G — про «добавить подсказки»; это противоположное направление. Нужен
 `ModeUiPreset`, применяемый в `_on_mode_changed`:
 
-- [ ] Chat: одна модель; скрыты `PipelineSelectors` (dual принудительно off для Chat),
+- [x] Chat: одна модель; скрыты `PipelineSelectors` (dual принудительно off для Chat),
       `ProfilesSelector`, дерево/выбор проекта; web-search и чтение файлов разрешены.
       Единый владелец клиента: НЕ заводить путь загрузки мимо `ModelPool` —
       `_client_and_model(CHAT)` уже берёт `Role.PLANNER` из пула, а отдельный `_slm_client`
       даст второй экземпляр того же файла (двойная VRAM) и нарушит правило AGENTS.md
       «какая модель/клиент — только `_client_and_model`». Решение: роль CHAT в пуле +
-      `max_loaded`, а не параллельный кэш.
-- [ ] Web-search работает через `chat_auto_tools` → `session_overrides`. Секция `confirm`
-      сейчас НЕ участвует в `effective_policy` (сигнал `confirm_web_search_changed` без
-      подписчиков) — «зафиксировать confirm.web_search=false» значит закрепить нерабочий
-      механизм. Либо подключить `confirm` в security-слой отдельной задачей, либо убрать
-      его из формулировки пресета.
-- [ ] Agent: видимы парк (P/A/2M), каталог и роль; профили как видимая сущность
+      `max_loaded`, а не параллельный кэш. (Кнопка дерева скрывается пресетом; раскладка
+      левой панели — 12.4.)
+- [x] Web-search работает через `chat_auto_tools` → `session_overrides`. Секция `confirm`
+      в `effective_policy` НЕ участвует (сигнал `confirm_web_search_changed` без
+      подписчиков) — пресет её не кодирует, оставлено отдельной задачей security-слоя.
+- [x] Agent: видимы парк (P/A/2M), каталог и роль; профили как видимая сущность
       убраны ВЕЗДЕ (их семантика — в пресетах и тумблерах Chat).
-- [ ] Тумблеры Chat (семантика бывших профилей): «Документы/RAG» = research
+- [x] Тумблеры Chat (семантика бывших профилей): «Документы/RAG» = research
       (read-only + docs-RAG + web); «Чистый диалог» = learning (tools off, RAG off).
       Оба off = обычный Chat с web и чтением файлов. Пресет Agent = development.
-- [ ] Роли: Chat — принудительно default-роль (пикера нет); Agent — пикер в ⚙ +
-      авто-подсказка по языкам каталога (`fs/intel`), совет один раз на каталог, snooze;
-      смена роли — на следующий запрос.
+- [~] Роли: Chat — принудительно default-роль (пикера нет) и Agent — пикер в ⚙ — сделано.
+      Авто-подсказка по языкам каталога (`fs/intel`), совет один раз на каталог и snooze —
+      не в 12.3 (4.7.G).
 - [ ] Размещение контроллеров (сегмент режима в композере, mode-aware верхняя
       панель и статус-бар) — 12.4; здесь только что включено/выключено per mode.
-- [ ] Приоритет источников режима: их три (`ProjectSettings.mode`, `config.last_mode`,
-      `session.last_mode` из 12.1), плюс `_apply_profile` выставляет `mode_combo` из
-      `profile.agent_mode`. Со скрытым в Chat селектором профилей невидимый контроллер
-      управляет видимым режимом. Зафиксировать порядок: сессия → проект → профиль →
-      глобальный конфиг; в Chat профиль режим не меняет.
-- [ ] Безопасность чтения ФС в глобальном Chat: `SandboxedPathResolver` при `root=None`
-      возвращает любой путь ДО проверки секретов — это дыра, а не фича. `is_denied_file`
-      должен применяться и при `root=None`; запись исключена (modes); корень — cwd/домашний
-      каталог; оформить через freedom-матрицу, а не снятием песочницы.
-- [ ] Plan — убрать из UI, оставить `AgentMode.PLAN` внутри. Смысловая нагрузка Plan
-      (read-only whitelist + лимиты) покрывается `freedom_level="research"` + `tool_policies`
-      профиля (write/git/shell уже excluded). Orchestrator триггерится по тексту вопроса,
-      не по режиму — research не пострадает. Миграция: `ProjectSettings.mode="plan"` → agent;
-      research-профиль → `agent_mode="agent"`.
+- [x] Приоритет источников режима: `session → project → profile → config` в
+      `_do_open_project`; `_apply_profile` больше не выставляет `mode_combo`;
+      в Chat профиль режим не меняет (`_apply_profile_for_mode`).
+- [x] Безопасность чтения ФС в глобальном Chat: `SandboxedPathResolver` при `root=None`
+      блокирует секреты (`.env`, ключи) и `.git`/`.ollidesk`; запись исключена (modes).
+- [x] Plan — убран из UI, `AgentMode.PLAN` оставлен внутри. Миграция:
+      `ProjectSettings.mode="plan"` → agent; research-профиль → `agent_mode="agent"`;
+      legacy `plan` в `ProfileConfig`/сессиях нормализуется в `agent`.
       Координация с 4.7.G: подсказки показываются только там, где селекторы видимы (Agent).
-      Тесты: `tests/ui/test_mode_presets.py`, `tests/ui/test_profiles.py` (миграция plan).
+      Тесты: `tests/ui/test_mode_presets.py`, `tests/core/test_profiles.py` (миграция plan).
 
 ### 12.4 Оболочка окна: сайдбар сессий, раскладка 20/60/20, композер, нейминг — `[ ]`
 

@@ -62,6 +62,7 @@ from ui.dialogs.prompt_editor_dialog import PromptEditorDialog
 from ui.file_tree_controller import FileTreeController
 from ui.indexing_controller import IndexingController
 from ui.menus import AppMenuBar
+from ui.mode_presets import normalize_mode
 from ui.ollama_controller import OllamaController
 from ui.widgets.command_palette import CommandPalette
 from ui.widgets.status_dashboard import StatusDashboard
@@ -1114,8 +1115,9 @@ class MainWindow(QMainWindow):
             history = self.session_store.get_history(last.id, limit=1000)
             self.chat_panel.set_session_id(last.id)
             self.chat_panel.load_history(history)
-            if last.last_mode:
-                self.chat_panel.set_mode_by_name(last.last_mode)
+            session_mode = last.last_mode or ""
+        else:
+            session_mode = ""
 
         self.chat_panel.set_project_root(str(self.project_path))
         self.chat_panel.set_project_open(True)
@@ -1129,13 +1131,31 @@ class MainWindow(QMainWindow):
         self.reindex_btn.setEnabled(True)
 
         project_settings = ProjectSettings.load(self.project_path)
+        project_settings_path = self.project_path / ".ollidesk" / "project_settings.yaml"
+        has_project_settings = project_settings_path.exists()
         if project_settings.model:
             self.chat_panel.apply_settings(project_settings.model_dump())
-        else:
-            if self.config.last_model:
-                self.chat_panel.set_model(self.config.last_model)
-            if self.config.last_mode and not (sessions and sessions[0].last_mode):
-                self.chat_panel.set_mode_by_name(self.config.last_mode)
+        elif self.config.last_model:
+            self.chat_panel.set_model(self.config.last_model)
+
+        # 12.3: приоритет режима — session → project → profile → config.
+        # config.last_mode — самая низкая база, профиль её уточняет, затем
+        # сохранённые настройки каталога и last_mode сессии переопределяют.
+        mode = normalize_mode(self.config.last_mode) or "agent"
+        try:
+            from core.config import load_config as _load_cfg_mode
+
+            _cfg_mode = _load_cfg_mode()
+            profile = get_profile_by_id(_cfg_mode.profiles, _cfg_mode.active_profile)
+            if profile is not None:
+                mode = normalize_mode(profile.agent_mode)
+        except Exception:
+            logger.debug("Не удалось определить режим профиля", exc_info=True)
+        if has_project_settings and project_settings.mode:
+            mode = project_settings.mode
+        if session_mode:
+            mode = session_mode
+        self.chat_panel.set_mode_by_name(mode)
         try:
             from state.project_settings import snapshot_git_state
 

@@ -93,6 +93,62 @@ def test_open_project_restores_last_session_and_mode(qapp, tmp_path: Path, monke
     assert loaded_history[0].content == "первое сообщение"
 
 
+def test_open_project_mode_priority_project_over_config(qapp, tmp_path: Path, monkeypatch) -> None:
+    """12.3: сохранённый режим каталога важнее config.last_mode."""
+    window = _make_window(tmp_path)
+    window.config.last_mode = "agent"
+    window.config.active_profile = "development"
+    project = tmp_path / "repo"
+    (project / ".ollidesk").mkdir(parents=True)
+    (project / ".ollidesk" / "project_settings.yaml").write_text(
+        "model: test-model\nmode: chat\n",
+        encoding="utf-8",
+    )
+
+    class _FakeVS:
+        def __init__(self, **kwargs):
+            pass
+
+    monkeypatch.setattr("ui.main_window.VectorStore", _FakeVS)
+    monkeypatch.setattr("ui.main_window.FileIndexer", lambda config, root: MagicMock())
+    monkeypatch.setattr("core.config.load_config", lambda: window.config)
+    monkeypatch.setattr("state.project_settings.snapshot_git_state", lambda path: {})
+
+    window._do_open_project(project)
+
+    assert window.chat_panel.set_mode_by_name.call_args.args[0] == "chat"
+
+
+def test_open_project_mode_priority_session_over_project(qapp, tmp_path: Path, monkeypatch) -> None:
+    """12.3: last_mode сессии — высший приоритет над настройками каталога."""
+    window = _make_window(tmp_path)
+    window.config.last_mode = "chat"
+    window.config.active_profile = "development"
+    project = tmp_path / "repo"
+    (project / ".ollidesk").mkdir(parents=True)
+    (project / ".ollidesk" / "project_settings.yaml").write_text(
+        "model: test-model\nmode: chat\n",
+        encoding="utf-8",
+    )
+    pid = window.session_store.ensure_project_for_path(project)
+    session_id = window.session_store.create_session(str(project), last_mode="agent")
+    window.session_store.set_session_project(session_id, pid)
+    window.session_store.save_message(session_id, ChatMessage(role="user", content="сессия"))
+
+    class _FakeVS:
+        def __init__(self, **kwargs):
+            pass
+
+    monkeypatch.setattr("ui.main_window.VectorStore", _FakeVS)
+    monkeypatch.setattr("ui.main_window.FileIndexer", lambda config, root: MagicMock())
+    monkeypatch.setattr("core.config.load_config", lambda: window.config)
+    monkeypatch.setattr("state.project_settings.snapshot_git_state", lambda path: {})
+
+    window._do_open_project(project)
+
+    assert window.chat_panel.set_mode_by_name.call_args.args[0] == "agent"
+
+
 def test_close_project_keeps_sessions(qapp, tmp_path: Path) -> None:
     window = _make_window(tmp_path)
     session_id = window.session_store.create_session("global", last_mode="chat")

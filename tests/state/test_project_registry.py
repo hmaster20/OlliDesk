@@ -62,6 +62,18 @@ def test_create_project_without_path(tmp_path: Path) -> None:
     assert info.project_path == "global"
 
 
+def test_list_sessions_by_project_id(tmp_path: Path) -> None:
+    """12.1: логическая группа чатов фильтруеся по project_id."""
+    store = SessionStore(tmp_path / "s.db")
+    p = tmp_path / "repo"
+    p.mkdir()
+    pid = store.ensure_project_for_path(p)
+    sid_a = store.create_session("global", project_id=pid)
+    sid_b = store.create_session("global")
+    assert {s.id for s in store.list_sessions(project_id=pid)} == {sid_a}
+    assert {s.id for s in store.list_sessions()} == {sid_a, sid_b}
+
+
 def test_rename_project(tmp_path: Path) -> None:
     store = SessionStore(tmp_path / "s.db")
     pid = store.create_project("Старое")

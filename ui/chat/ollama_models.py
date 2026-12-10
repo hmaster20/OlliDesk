@@ -257,7 +257,7 @@ class OllamaModelsMixin:
     # Совместимость режимов с tools
     # ------------------------------------------------------------------
     def _ollama_mode_guard(self, index: int) -> bool:
-        """Ollama-ограничение: Plan/Agent недоступны без поддержки tools.
+        """Ollama-ограничение: Agent недоступен без поддержки tools.
 
         Вызывается из ChatPanel._on_mode_changed. True = переключение
         заблокировано (режим сброшен на Chat + предупреждение).
@@ -271,11 +271,12 @@ class OllamaModelsMixin:
             self.mode_combo.blockSignals(True)
             self.mode_combo.setCurrentIndex(0)
             self.mode_combo.blockSignals(False)
+            self._apply_mode_preset("chat")
             QMessageBox.warning(
                 cast(QWidget, self),
                 "Режим недоступен",
                 f"Модель '{model_name}' не поддерживает инструменты.\n"
-                "Используйте модели с пометкой ✅ Agent/Plan.",
+                "Используйте модели с пометкой ✅ Agent.",
             )
             return True
         return False

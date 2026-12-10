@@ -377,32 +377,37 @@ class SessionStore:
                 logger.warning(f"SessionStore: пропускаю невалидную part: {e}")
         return parts
 
-    def list_sessions(self, project_path: str | None = None) -> list[SessionInfo]:
+    def list_sessions(
+        self,
+        project_path: str | None = None,
+        *,
+        project_id: str | None = None,
+    ) -> list[SessionInfo]:
+        """Список сессий (свежие первыми).
+
+        12.1: ``project_path`` фильтрует по каталогу, ``project_id`` — по
+        логической группе чатов. Оба фильтра можно комбинировать.
+        """
+        where: list[str] = []
+        params: list[str] = []
+        if project_path:
+            where.append("s.project_path = ?")
+            params.append(project_path)
+        if project_id:
+            where.append("s.project_id = ?")
+            params.append(project_id)
+        where_sql = f" WHERE {' AND '.join(where)}" if where else ""
+        query = (
+            "SELECT s.id, s.project_path, s.created_at, s.updated_at, "
+            "COALESCE(s.title, ''), COALESCE(s.last_mode, ''), s.project_id, "
+            "COALESCE(p.name, '') "
+            "FROM sessions s "
+            "LEFT JOIN projects p ON p.id = s.project_id"
+            f"{where_sql} "
+            "ORDER BY s.updated_at DESC"
+        )
         with sqlite3.connect(self.db_path) as conn:
-            if project_path:
-                cursor = conn.execute(
-                    """
-                    SELECT s.id, s.project_path, s.created_at, s.updated_at,
-                           COALESCE(s.title, ''), COALESCE(s.last_mode, ''), s.project_id,
-                           COALESCE(p.name, '')
-                    FROM sessions s
-                    LEFT JOIN projects p ON p.id = s.project_id
-                    WHERE s.project_path = ?
-                    ORDER BY s.updated_at DESC
-                    """,
-                    (project_path,),
-                )
-            else:
-                cursor = conn.execute(
-                    """
-                    SELECT s.id, s.project_path, s.created_at, s.updated_at,
-                           COALESCE(s.title, ''), COALESCE(s.last_mode, ''), s.project_id,
-                           COALESCE(p.name, '')
-                    FROM sessions s
-                    LEFT JOIN projects p ON p.id = s.project_id
-                    ORDER BY s.updated_at DESC
-                    """
-                )
+            cursor = conn.execute(query, params)
             rows = cursor.fetchall()
 
         sessions = [

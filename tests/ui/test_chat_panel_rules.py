@@ -21,7 +21,8 @@ class TestReadProjectRules:
 
 class TestModeDescriptions:
     def test_all_modes_described(self):
-        assert set(_MODE_DESCRIPTIONS) == {0, 1, 2}
+        # 12.3: в UI два режима — Chat и Agent.
+        assert set(_MODE_DESCRIPTIONS) == {0, 1}
 
     def test_descriptions_non_empty(self):
         assert all(text.strip() for text in _MODE_DESCRIPTIONS.values())
