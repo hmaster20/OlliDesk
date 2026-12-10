@@ -2,10 +2,10 @@
 
 Отличия от предыдущей версии:
   * клик по строке → просмотр содержимого справа (QTextBrowser);
-  * кнопки: «Загрузить», «Удалить», «Экспорт», «Создать проект из сессии»;
-  * «Создать проект из сессии» — диалог выбора папки, копирует
+  * кнопки: «Загрузить», «Удалить», «Экспорт», «Создать каталог из сессии»;
+  * «Создать каталог из сессии» — диалог выбора папки, копирует
     `_messages` как `chat_history.md` и создаёт минимальный
-    `.ollidesk/config.yaml` + `AGENTS.md` для «продолжения» в новом проекте.
+    `.ollidesk/config.yaml` + `AGENTS.md` для «продолжения» в новом каталоге.
 
 Экспорт использует `core/chat_export.py` (9.6.3).
 """
@@ -105,10 +105,10 @@ class SessionManagerDialog(QDialog):
         self.delete_btn.clicked.connect(self._delete_selected)
         self.export_btn = QPushButton("💾 Экспорт…")
         self.export_btn.clicked.connect(self._export_selected)
-        # [9.6.4] Создать проект из сессии.
-        self.create_project_btn = QPushButton("📁 Создать проект из сессии…")
+        # [9.6.4 + 12.4] Создать каталог из сессии.
+        self.create_project_btn = QPushButton("📁 Создать каталог из сессии…")
         self.create_project_btn.setToolTip(
-            "Создаёт новый проект: копирует чат в AGENTS.md, минимальный "
+            "Создаёт новый каталог: копирует чат в AGENTS.md, минимальный "
             "config.yaml и chat_history.md. Продолжайте с той же историей."
         )
         self.create_project_btn.clicked.connect(self._create_project_from_session)
@@ -267,18 +267,18 @@ class SessionManagerDialog(QDialog):
             QMessageBox.critical(self, "Ошибка", f"Не удалось сохранить:\n{e}")
 
     def _create_project_from_session(self) -> None:
-        """[9.6.4] Создаёт проект из сессии."""
+        """[9.6.4 + 12.4] Создаёт каталог из сессии."""
         session_id = self._selected_session_id()
         if session_id is None:
             return
         history = self.session_store.get_history(session_id, limit=1000)
         if not history:
-            QMessageBox.information(self, "Создать проект", "Сессия пуста.")
+            QMessageBox.information(self, "Создать каталог", "Сессия пуста.")
             return
 
         folder = QFileDialog.getExistingDirectory(
             self,
-            "Папка для нового проекта",
+            "Каталог для переноса сессии",
             str(Path.home()),
         )
         if not folder:
@@ -314,7 +314,7 @@ class SessionManagerDialog(QDialog):
             agents_md = (
                 "# AGENTS.md\n\n"
                 "## Контекст\n\n"
-                f"Проект создан из сессии `{session_id}` "
+                f"Каталог создан из сессии `{session_id}` "
                 f"({len(history)} сообщений). Полная история — в "
                 f"`.ollidesk/chat_history.md`.\n\n"
                 "## Что сделать\n\n"
@@ -331,14 +331,14 @@ class SessionManagerDialog(QDialog):
             cfg.recent_projects = [str(target)] + [p for p in cfg.recent_projects if p != str(target)][:9]
             save_config(cfg)
 
-            logger.info(f"Проект из сессии {session_id}: {target} ({len(history)} сообщений)")
+            logger.info(f"Каталог из сессии {session_id}: {target} ({len(history)} сообщений)")
             QMessageBox.information(
                 self,
                 "Готово",
-                f"Проект создан:\n{target}\n\nОткройте его через File → Open Project.",
+                f"Каталог создан:\n{target}\n\nОткройте его через File → Открыть каталог.",
             )
         except OSError as e:
-            QMessageBox.critical(self, "Ошибка", f"Не удалось создать проект:\n{e}")
+            QMessageBox.critical(self, "Ошибка", f"Не удалось создать каталог:\n{e}")
 
 
 def _render_history_preview(history: list[ChatMessage]) -> str:

@@ -258,7 +258,7 @@ class MainWindow(QMainWindow):
         self.project_icon_label.setStyleSheet("font-size: 16px; padding: 8px 0 4px 10px;")
         header_layout.addWidget(self.project_icon_label)
 
-        self.project_title_label = QLabel("Проект")
+        self.project_title_label = QLabel("Каталог")
         self.project_title_label.setStyleSheet("font-size: 14px; font-weight: bold; padding: 8px 10px 4px 0;")
         header_layout.addWidget(self.project_title_label)
 
@@ -556,8 +556,8 @@ class MainWindow(QMainWindow):
         self.status_bar = QStatusBar()
         self.setStatusBar(self.status_bar)
 
-        # Слева — путь к проекту.
-        self.project_label = QLabel("Проект: не открыт")
+        # Слева — путь к каталогу.
+        self.project_label = QLabel("Каталог: не открыт")
         self.project_label.setStyleSheet("padding: 5px;")
         self.status_bar.addWidget(self.project_label)
 
@@ -605,8 +605,8 @@ class MainWindow(QMainWindow):
             [
                 PaletteCommand(
                     id="file.open_project",
-                    label="Открыть проект…",
-                    hint="Выбрать папку проекта",
+                    label="Открыть каталог…",
+                    hint="Выбрать папку каталога",
                     shortcut="Ctrl+O",
                     group="File",
                     callback=self._open_project,
@@ -656,7 +656,7 @@ class MainWindow(QMainWindow):
                 ),
                 PaletteCommand(
                     id="view.toggle_tree",
-                    label="Показать/скрыть дерево проекта",
+                    label="Показать/скрыть дерево каталога",
                     shortcut="F4",
                     group="View",
                     callback=self._toggle_project_tree_from_palette,
@@ -964,8 +964,8 @@ class MainWindow(QMainWindow):
             self.editor_widget.close_file_silently(path)
 
     def _open_project(self) -> None:
-        """Открывает диалог выбора проекта."""
-        folder = QFileDialog.getExistingDirectory(self, "Выберите папку проекта")
+        """Открывает диалог выбора каталога."""
+        folder = QFileDialog.getExistingDirectory(self, "Выберите каталог")
         if folder:
             self._do_open_project(Path(folder))
 
@@ -982,15 +982,15 @@ class MainWindow(QMainWindow):
         self.menu_bar.set_recent_projects(self.config.recent_projects)
 
     def _open_recent_project(self, path: str) -> None:
-        """Открывает проект из списка недавних."""
+        """Открывает каталог из списка недавних."""
         folder = Path(path)
         if folder.exists():
             self._do_open_project(folder)
         else:
             QMessageBox.warning(
                 self,
-                "Проект не найден",
-                f"Папка проекта не существует:\n{path}",
+                "Каталог не найден",
+                f"Каталог не существует:\n{path}",
             )
             projects = self.config.recent_projects
             if path in projects:
@@ -1017,8 +1017,8 @@ class MainWindow(QMainWindow):
         except Exception:
             logger.debug("Не удалось очистить дерево каталога", exc_info=True)
 
-        self.project_label.setText("Проект: не выбран")
-        self.project_title_label.setText("Проект")
+        self.project_label.setText("Каталог: не выбран")
+        self.project_title_label.setText("Каталог")
         self.branch_label.setText("")
         self.reindex_btn.setVisible(False)
         self.reindex_btn.setEnabled(False)
@@ -1059,7 +1059,7 @@ class MainWindow(QMainWindow):
             )
         except Exception:
             logger.debug("Не удалось зарегистрировать логический проект", exc_info=True)
-        self.project_label.setText(f"Проект: {self.project_path.name}")
+        self.project_label.setText(f"Каталог: {self.project_path.name}")
         self.file_tree_controller.set_project_root(self.project_path)
         self.project_title_label.setText(self.project_path.name)
         self._update_window_title()

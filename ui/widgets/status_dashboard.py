@@ -445,7 +445,7 @@ class StatusDashboard(QWidget):
 
     def set_git_branch(self, branch: str, commit_hash: str) -> None:
         if not branch:
-            self.git_branch.set_state("— git", _C_OFF, "Проект не под git")
+            self.git_branch.set_state("— git", _C_OFF, "Каталог не под git")
             return
         text = f"🌿 {branch}"
         if commit_hash:

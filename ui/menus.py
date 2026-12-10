@@ -96,12 +96,12 @@ class AppMenuBar(QMenuBar):
     def _build_file_menu(self) -> None:
         file_menu = self.addMenu("&Файл")
 
-        open_project = QAction("&Открыть проект…", self)
+        open_project = QAction("&Открыть каталог…", self)
         open_project.setShortcut(QKeySequence("Ctrl+O"))
         open_project.triggered.connect(self.open_project_requested.emit)
         file_menu.addAction(open_project)
 
-        self._recent_menu = file_menu.addMenu("Недавние проекты")
+        self._recent_menu = file_menu.addMenu("Недавние каталоги")
         self._refresh_recent_menu()
 
         # [9.6.3] Экспорт текущего чата.
@@ -142,7 +142,7 @@ class AppMenuBar(QMenuBar):
         show_editor.triggered.connect(self.show_editor_requested.emit)
         view_menu.addAction(show_editor)
 
-        self.project_structure_action = QAction("Показать/скрыть &структуру проекта", self)
+        self.project_structure_action = QAction("Показать/скрыть &структуру каталога", self)
         self.project_structure_action.setShortcut(QKeySequence("F4"))
         self.project_structure_action.setCheckable(True)
         self.project_structure_action.setChecked(False)
@@ -332,7 +332,7 @@ class AppMenuBar(QMenuBar):
             self._recent_menu.addAction(action)
             self._recent_actions.append(action)
         if not projects:
-            placeholder = QAction("(no recent projects)", self)
+            placeholder = QAction("(нет недавних каталогов)", self)
             placeholder.setEnabled(False)
             self._recent_menu.addAction(placeholder)
             self._recent_actions.append(placeholder)
