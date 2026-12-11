@@ -65,6 +65,7 @@ from ui.menus import AppMenuBar
 from ui.mode_presets import normalize_mode
 from ui.ollama_controller import OllamaController
 from ui.widgets.command_palette import CommandPalette
+from ui.widgets.sessions_sidebar import SessionsSidebar
 from ui.widgets.status_dashboard import StatusDashboard
 
 
@@ -127,11 +128,11 @@ class MainWindow(QMainWindow):
         self.chat_panel.directory_attach_requested.connect(self._on_directory_attach_requested)
 
         if hasattr(self.chat_panel, "project_tree_btn"):
-            show_tree = bool(getattr(self.config, "show_project_tree", False))
+            show_tree = bool(getattr(self.config, "show_project_tree", False)) and self.project_path is not None
             self.chat_panel.project_tree_btn.blockSignals(True)
             self.chat_panel.project_tree_btn.setChecked(show_tree)
             self.chat_panel.project_tree_btn.blockSignals(False)
-            self.left_panel.setVisible(show_tree)
+            self.catalog_panel.setVisible(show_tree)
 
         # [9.4] Синхронизируем селектор профиля и реагируем на смену.
         self.chat_panel.profile_changed.connect(self._on_profile_changed)
@@ -156,11 +157,11 @@ class MainWindow(QMainWindow):
     # ------------------------------------------------------------------
 
     def _setup_ui(self) -> None:
-        """Настраивает UI: левая панель + центр + кнопка + правая панель.
+        """Настраивает UI: сайдбар сессий + центр + панель каталога.
 
-        Контроллеры (план 2.4) создаются до `_create_left_panel`, потому что
-        левая панель вставляет их виджеты в layout и подключает их сигналы
-        к слотам MainWindow.
+        12.4: левая панель — сайдбар сессий (всегда доступен), правая —
+        дерево/прогресс каталога (скрыта, пока каталог не открыт). Центр
+        (чат/редактор) не меняется.
         """
         # --- Контроллеры ---
         self.file_tree_controller = FileTreeController(parent=self)
@@ -195,25 +196,32 @@ class MainWindow(QMainWindow):
         layout.setContentsMargins(0, 0, 0, 0)
         layout.setSpacing(0)
 
-        # Основной сплиттер (левая + центральная панели)
+        # Основной сплиттер: [сайдбар сессий | центр | каталог]
         self.main_splitter = QSplitter(Qt.Orientation.Horizontal)
 
-        left_panel = self._create_left_panel()
-        self.left_panel = left_panel
-        left_panel.setVisible(False)  # по умолчанию свернута
-        self.main_splitter.addWidget(left_panel)
+        sessions_panel = self._create_sessions_panel()
+        self.sessions_sidebar = sessions_panel
+        self.main_splitter.addWidget(sessions_panel)
 
         center_panel = self._create_center_panel()
         self.main_splitter.addWidget(center_panel)
 
+        catalog_panel = self._create_catalog_panel()
+        self.catalog_panel = catalog_panel
+        # Совместимость: старое имя использовалось тестами/слотами до 12.4.
+        self.left_panel = catalog_panel
+        catalog_panel.setVisible(False)  # без каталога правая панель скрыта
+        self.main_splitter.addWidget(catalog_panel)
+
         self.search_cache = SearchCache(get_app_data_dir() / "cache")
         self.chat_panel.set_search_cache(self.search_cache)
 
-        self.main_splitter.setSizes([320, 800])
+        self.main_splitter.setSizes([260, 960, 320])
         layout.addWidget(self.main_splitter, stretch=1)
 
         self.chat_panel.project_tree_toggled.connect(self._on_project_tree_toggled)
         self.chat_panel.slm_models_requested.connect(self._open_slm_manager)
+        self.chat_panel.session_created.connect(self._on_session_created)
 
     @Slot(object)
     def _on_show_diff(self, payload: dict) -> None:
@@ -240,8 +248,20 @@ class MainWindow(QMainWindow):
             self.editor_widget.show_git_diff_for_file(path)
             self._switch_to_editor()
 
+    def _create_sessions_panel(self) -> QWidget:
+        """Сайдбар сессий (12.4, слева)."""
+        sidebar = SessionsSidebar(self.session_store)
+        sidebar.session_chosen.connect(self._load_session_by_id)
+        sidebar.new_chat_requested.connect(self._new_chat)
+        sidebar.session_deleted.connect(self._on_sidebar_session_deleted)
+        return sidebar
+
     def _create_left_panel(self) -> QWidget:
-        """Создает левую панель (дерево файлов проекта + индексация).
+        """Совместимость: старое имя для панели каталога."""
+        return self._create_catalog_panel()
+
+    def _create_catalog_panel(self) -> QWidget:
+        """Правая панель: дерево файлов каталога + индексация (12.4).
 
         Дерево файлов приходит из `self.file_tree_controller.tree`; всё
         остальное (заголовок, кнопка reindex, прогресс-бар, статус) —
@@ -264,7 +284,7 @@ class MainWindow(QMainWindow):
 
         self.branch_label = QLabel("")
         self.branch_label.setToolTip("Текущая ветка / тег Git")
-        self.branch_label.setStyleSheet("font-size: 12px; color: #98c379; padding: 8px 10px 4px 0;")
+        self.branch_label.setStyleSheet("font-size: 12px; padding: 8px 10px 4px 0;")
         header_layout.addWidget(self.branch_label)
 
         header_layout.addStretch()
@@ -292,7 +312,7 @@ class MainWindow(QMainWindow):
 
         # Статус индексации
         self.index_status_label = QLabel("")
-        self.index_status_label.setStyleSheet("color: gray; font-size: 12px; padding: 0 10px;")
+        self.index_status_label.setStyleSheet("font-size: 12px; padding: 0 10px;")
         self.index_status_label.setVisible(False)
         layout.addWidget(self.index_status_label)
 
@@ -831,7 +851,10 @@ class MainWindow(QMainWindow):
 
     def _toggle_project_tree_from_palette(self) -> None:
         """Хелпер для палитры: переключает видимость дерева проекта."""
-        visible = not self.left_panel.isVisible()
+        if self.project_path is None:
+            self.status_bar.showMessage("Каталог не открыт", 3000)
+            return
+        visible = not self.catalog_panel.isVisible()
         self._toggle_project_structure(visible)
         # Синхронизируем кнопку «📁» в ChatPanel (см. 9.2).
         if hasattr(self.chat_panel, "project_tree_btn"):
@@ -1020,6 +1043,7 @@ class MainWindow(QMainWindow):
         self.project_label.setText("Каталог: не выбран")
         self.project_title_label.setText("Каталог")
         self.branch_label.setText("")
+        self.catalog_panel.setVisible(False)
         self.reindex_btn.setVisible(False)
         self.reindex_btn.setEnabled(False)
 
@@ -1074,7 +1098,7 @@ class MainWindow(QMainWindow):
 
         show_tree = True if is_first_open else saved_visible
 
-        self.left_panel.setVisible(show_tree)
+        self.catalog_panel.setVisible(show_tree)
         if hasattr(self.chat_panel, "project_tree_btn"):
             self.chat_panel.project_tree_btn.blockSignals(True)
             self.chat_panel.project_tree_btn.setChecked(show_tree)
@@ -1116,8 +1140,12 @@ class MainWindow(QMainWindow):
             self.chat_panel.set_session_id(last.id)
             self.chat_panel.load_history(history)
             session_mode = last.last_mode or ""
+            if hasattr(self, "sessions_sidebar"):
+                self.sessions_sidebar.set_active(last.id)
         else:
             session_mode = ""
+            if hasattr(self, "sessions_sidebar"):
+                self.sessions_sidebar.set_active(None)
 
         self.chat_panel.set_project_root(str(self.project_path))
         self.chat_panel.set_project_open(True)
@@ -1127,6 +1155,8 @@ class MainWindow(QMainWindow):
             vector_store=self.vector_store,
         )
         self._add_recent_project(str(self.project_path))
+        if hasattr(self, "sessions_sidebar"):
+            self.sessions_sidebar.refresh()
         self.reindex_btn.setVisible(True)
         self.reindex_btn.setEnabled(True)
 
@@ -1216,7 +1246,7 @@ class MainWindow(QMainWindow):
         self.file_tree_controller.set_project_root(path)
         self.project_title_label.setText(path.name)
         self._update_window_title()
-        self.left_panel.setVisible(True)
+        self.catalog_panel.setVisible(True)
         if hasattr(self.chat_panel, "project_tree_btn"):
             self.chat_panel.project_tree_btn.blockSignals(True)
             self.chat_panel.project_tree_btn.setChecked(True)
@@ -1459,8 +1489,8 @@ class MainWindow(QMainWindow):
 
     @Slot(bool)
     def _toggle_project_structure(self, visible: bool) -> None:
-        """Показывает/скрывает левую панель (F4, меню)."""
-        self.left_panel.setVisible(visible)
+        """Показывает/скрывает панель каталога (F4, меню)."""
+        self.catalog_panel.setVisible(visible)
         if hasattr(self.chat_panel, "project_tree_btn"):
             self.chat_panel.project_tree_btn.blockSignals(True)
             self.chat_panel.project_tree_btn.setChecked(visible)
@@ -1477,7 +1507,7 @@ class MainWindow(QMainWindow):
     @Slot(bool)
     def _on_project_tree_toggled(self, visible: bool) -> None:
         """Пользователь кликнул «📁» в ChatPanel — переключаем дерево."""
-        self.left_panel.setVisible(visible)
+        self.catalog_panel.setVisible(visible)
         # Синхронизируем галочку меню.
         action = self.menu_bar.project_structure_action
         if action is not None:
@@ -1938,6 +1968,43 @@ class MainWindow(QMainWindow):
         self.chat_panel.load_history(history)
         if session.last_mode:
             self.chat_panel.set_mode_by_name(session.last_mode)
+        if hasattr(self, "sessions_sidebar"):
+            self.sessions_sidebar.set_active(session_id)
+            self.sessions_sidebar.refresh()
+        self._switch_to_chat()
+
+    def _new_chat(self) -> None:
+        """Начинает новый чат, не трогая открытый каталог (12.4)."""
+        if self.chat_panel is None:
+            return
+        self.chat_panel._clear_chat(keep_session=False)  # noqa: SLF001
+        self.chat_panel.set_project_root(str(self.project_path) if self.project_path else "")
+        self.chat_panel.set_project_open(self.project_path is not None)
+        if hasattr(self, "sessions_sidebar"):
+            self.sessions_sidebar.set_active(None)
+        self._switch_to_chat()
+        self.status_bar.showMessage("Новый чат", 2000)
+
+    @Slot(str)
+    def _on_sidebar_session_deleted(self, session_id: str) -> None:
+        """Если удалена текущая сессия — начинаем новый чат."""
+        if self.chat_panel is None:
+            return
+        if getattr(self.chat_panel, "_session_id", None) == session_id:
+            self.chat_panel._clear_chat(keep_session=False)  # noqa: SLF001
+        self.status_bar.showMessage("Сессия удалена", 2000)
+
+    @Slot(str)
+    def _on_session_created(self, session_id: str) -> None:
+        """Новая сессия: подсветить в сайдбаре, обновить его после авто-имени."""
+        if hasattr(self, "sessions_sidebar"):
+            self.sessions_sidebar.set_active(session_id)
+            # Авто-имя появляется после сохранения первого user-сообщения.
+            QTimer.singleShot(800, self._refresh_sessions_sidebar)
+
+    def _refresh_sessions_sidebar(self) -> None:
+        if hasattr(self, "sessions_sidebar"):
+            self.sessions_sidebar.refresh()
 
     def _open_permissions(self) -> None:
         """Открывает Permissions Dashboard."""

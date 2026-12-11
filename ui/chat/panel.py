@@ -215,6 +215,7 @@ class ChatPanel(QWidget, BackendsMixin, ResearchMixin, OllamaModelsMixin):
     wizard_requested = Signal()
     profile_changed = Signal(str)  # profile_id
     diff_requested = Signal(object)
+    session_created = Signal(str)  # 12.4: id новой сессии
 
     def __init__(
         self,
@@ -1534,6 +1535,8 @@ class ChatPanel(QWidget, BackendsMixin, ResearchMixin, OllamaModelsMixin):
                 last_mode=self._mode_name(),
                 project_id=project_id,
             )
+            if self._session_id:
+                self.session_created.emit(self._session_id)
 
     def _toggle_send_stop(self):
         if self._generating:

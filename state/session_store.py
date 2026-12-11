@@ -557,6 +557,17 @@ class SessionStore:
             project_name=row[7] or "",
         )
 
+    def clear_session_messages(self, session_id: str) -> None:
+        """Удаляет сообщения сессии, сохраняя саму сессию (12.4)."""
+        now = datetime.now().isoformat()
+        with sqlite3.connect(self.db_path) as conn:
+            conn.execute("DELETE FROM messages WHERE session_id = ?", (session_id,))
+            conn.execute(
+                "UPDATE sessions SET title = '', updated_at = ? WHERE id = ?",
+                (now, session_id),
+            )
+            conn.commit()
+
     def delete_session(self, session_id: str) -> None:
         with sqlite3.connect(self.db_path) as conn:
             conn.execute("DELETE FROM messages WHERE session_id = ?", (session_id,))

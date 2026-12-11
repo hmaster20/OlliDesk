@@ -41,7 +41,8 @@ def _make_window(tmp_path: Path):
     window.project_title_label = MagicMock()
     window.branch_label = MagicMock()
     window.reindex_btn = MagicMock()
-    window.left_panel = MagicMock()
+    window.catalog_panel = MagicMock()
+    window.left_panel = window.catalog_panel
     window.menu_bar = MagicMock()
     window.menu_bar.project_structure_action = None
     window.menu_bar.show_reasoning_check = None
