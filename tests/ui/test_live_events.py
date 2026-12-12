@@ -42,9 +42,13 @@ def test_qt_bus_forwards_event(qapp) -> None:
     emit_event(EventKind.TOOL_STARTED.value, {"name": "read_file", "args_hash": "abc"})
     qapp.processEvents()
 
-    assert received == [
-        (EventKind.TOOL_STARTED.value, {"name": "read_file", "args_hash": "abc"}),
-    ]
+    assert len(received) == 1
+    kind, payload = received[0]
+    assert kind == EventKind.TOOL_STARTED.value
+    assert {k: v for k, v in payload.items() if k != "_seq"} == {
+        "name": "read_file",
+        "args_hash": "abc",
+    }
     bus.shutdown()
 
 
@@ -88,6 +92,17 @@ def test_panel_clear_resets_count(qapp) -> None:
     assert panel.event_count == 2
     panel.clear()
     assert panel.event_count == 0
+
+
+def test_panel_toggle_expanded(qapp) -> None:
+    from ui.widgets.live_events import LiveEventsPanel
+
+    panel = LiveEventsPanel()
+    initial = panel._expanded  # noqa: SLF001
+    panel.toggle_expanded()
+    assert panel._expanded is not initial  # noqa: SLF001
+    panel.toggle_expanded()
+    assert panel._expanded is initial  # noqa: SLF001
 
 
 def test_panel_emits_latest_event(qapp) -> None:

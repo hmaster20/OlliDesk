@@ -50,6 +50,7 @@ class _PillLabel(QLabel):
     """Кликабельный статус-индикатор в стиле «pill»."""
 
     clicked = Signal()
+    state_changed = Signal()
 
     def __init__(self, text: str = "", parent: QWidget | None = None) -> None:
         super().__init__(text, parent)
@@ -82,6 +83,11 @@ class _PillLabel(QLabel):
         self._apply()
         if tooltip is not None:
             self.setToolTip(tooltip)
+        self.state_changed.emit()
+
+    def current_text(self) -> str:
+        """Сырой текст пилюли без rich-text-разметки."""
+        return self._current_text
 
     def set_tooltip(self, tooltip: str | None = None) -> None:
         if tooltip is not None:
@@ -121,6 +127,7 @@ class StatusDashboard(QWidget):
     backend_toggle_requested = Signal()
     slm_models_requested = Signal()
     pill_visibility_changed = Signal(str, bool)
+    events_toggle_requested = Signal()
 
     _ACTIVITY_LABELS: dict[str, tuple[str, str]] = {
         "idle": ("💤 idle", _C_OFF),
@@ -131,9 +138,33 @@ class StatusDashboard(QWidget):
         "cancelled": ("⏹ стоп", _C_OFF),
     }
 
+    # 12.4: наборы пилюль по режиму. Chat — диалог; Agent — инструменты/парк.
+    _MODE_PILLS: dict[str, set[str]] = {
+        "chat": {"activity", "backend", "perf", "net", "events"},
+        "agent": {
+            "activity",
+            "backend",
+            "pipeline",
+            "perf",
+            "rag",
+            "tools",
+            "budget",
+            "coder",
+            "net",
+            "git_branch",
+            "memory",
+            "mcp",
+            "freedom",
+            "inbox",
+            "events",
+        },
+    }
+
     def __init__(self, parent: QWidget | None = None) -> None:
         super().__init__(parent)
         self.setSizePolicy(QSizePolicy.Policy.Maximum, QSizePolicy.Policy.Fixed)
+        self._mode: str = "agent"
+        self._hidden_pills: list[str] = []
 
         layout = QHBoxLayout(self)
         layout.setContentsMargins(0, 0, 0, 0)
@@ -197,6 +228,12 @@ class StatusDashboard(QWidget):
         self.inbox.setToolTip("Durable inbox: запросы в очереди")
         layout.addWidget(self.inbox)
 
+        # 12.4: «📡 N» — разворачивает существующую ленту LiveEventsPanel.
+        self.events = _PillLabel("📡 0")
+        self.events.setToolTip("Живая лента событий — клик, чтобы развернуть")
+        self.events.clicked.connect(self.events_toggle_requested.emit)
+        layout.addWidget(self.events)
+
         self._pills = {
             "activity": self.activity,
             "backend": self.backend,
@@ -212,10 +249,14 @@ class StatusDashboard(QWidget):
             "mcp": self.mcp,
             "freedom": self.freedom,
             "inbox": self.inbox,
+            "events": self.events,
         }
 
         self.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
         self.customContextMenuRequested.connect(self._show_context_menu)
+
+        for pill in self._pills.values():
+            pill.state_changed.connect(self._refresh_visibility)
 
         self.set_backend("slm", "SLM", "—")
         self.set_pipeline("💤", "не активирован")
@@ -229,6 +270,7 @@ class StatusDashboard(QWidget):
         self.set_mcp(0, [])
         self.set_freedom("development")
         self.set_inbox(0)
+        self.set_event_count(0)
         self.set_activity_state("idle")
         self.set_budget(None)
 
@@ -269,7 +311,7 @@ class StatusDashboard(QWidget):
         groups = {
             "Основное": ["activity", "backend", "pipeline", "freedom"],
             "Модели и производительность": ["perf", "coder", "rag", "tools", "budget"],
-            "Сеть и среда": ["net", "git_branch", "mcp", "memory", "inbox"],
+            "Сеть и среда": ["net", "git_branch", "mcp", "memory", "inbox", "events"],
         }
         labels = {
             "activity": "Активность",
@@ -286,6 +328,7 @@ class StatusDashboard(QWidget):
             "mcp": "MCP-серверы",
             "memory": "Память",
             "inbox": "Очередь запросов",
+            "events": "Лента событий",
         }
         for g_name, keys in groups.items():
             menu.addSection(g_name)
@@ -299,8 +342,26 @@ class StatusDashboard(QWidget):
         menu.exec(self.mapToGlobal(pos))
 
     def apply_visibility_settings(self, hidden_pills: list[str]) -> None:
+        self._hidden_pills = list(hidden_pills or [])
+        self._refresh_visibility()
+
+    def set_mode(self, mode: str) -> None:
+        """12.4: mode-aware набор пилюль (Chat / Agent)."""
+        normalized = "chat" if str(mode or "").lower() == "chat" else "agent"
+        if normalized == self._mode:
+            self._refresh_visibility()
+            return
+        self._mode = normalized
+        self._refresh_visibility()
+
+    def _refresh_visibility(self) -> None:
+        """Скрывает пилюли вне режима, отключённые и пустые «—»."""
+        allowed = self._MODE_PILLS.get(self._mode, set(self._pills))
         for name, pill in self._pills.items():
-            pill.setVisible(name not in hidden_pills)
+            in_mode = name in allowed
+            not_hidden = name not in self._hidden_pills
+            has_value = not pill.current_text().strip().startswith("—")
+            pill.setVisible(in_mode and not_hidden and has_value)
 
     def set_coder(self, icon: str, label: str, model_name: str) -> None:
         color = _C_OK if icon == "⚡" else _C_WARN
@@ -330,6 +391,12 @@ class StatusDashboard(QWidget):
                     text += f": {str(payload[key])[:120]}"
                     break
         self.activity.set_tooltip(text)
+
+    def set_event_count(self, count: int, tooltip: str = "") -> None:
+        """12.4: «📡 N» — счётчик событий живой ленты."""
+        n = max(0, int(count))
+        color = _C_INFO if n else _C_OFF
+        self.events.set_state(f"📡 {n}", color, tooltip or "Живая лента событий")
 
     def set_backend(self, kind: str, display: str, model: str) -> None:
         color = {"slm": _C_OK, "ollama": _C_INFO, "rule": _C_WARN, "none": _C_ERR}.get(kind, _C_OFF)

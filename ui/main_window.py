@@ -340,6 +340,7 @@ class MainWindow(QMainWindow):
         )
         self.chat_panel.set_project_open(False)
         self.chat_panel.agent_panel_toggle.connect(self._toggle_side_panel)
+        self.chat_panel.mode_changed.connect(self._on_chat_mode_changed)
 
         self.chat_panel.set_registry(self.ollama_controller.registry)
         self.chat_panel.set_role_manager(self.role_manager)
@@ -585,6 +586,7 @@ class MainWindow(QMainWindow):
         self.dashboard = StatusDashboard()
         self.dashboard.backend_toggle_requested.connect(self._toggle_backend)
         self.dashboard.slm_models_requested.connect(self._open_slm_manager)
+        self.dashboard.events_toggle_requested.connect(self._toggle_live_events)
         self.status_bar.addPermanentWidget(self.dashboard)
 
         # Инжектим панель в ChatPanel для синхронизации бэкенда/pipeline/tok/s.
@@ -1358,6 +1360,17 @@ class MainWindow(QMainWindow):
         self.index_progress.setVisible(False)
         self.index_status_label.setVisible(False)
 
+    @Slot(str)
+    def _on_chat_mode_changed(self, mode: str) -> None:
+        """12.4: статус-бар показывает набор пилюль активного режима."""
+        if getattr(self, "dashboard", None) is not None:
+            self.dashboard.set_mode(mode)
+
+    def _toggle_live_events(self) -> None:
+        """12.4: пилюля «📡 N» в статус-баре разворачивает ленту событий."""
+        if getattr(self, "chat_panel", None) is not None:
+            self.chat_panel.toggle_live_events()
+
     def _toggle_side_panel(self) -> None:
         """Открывает AgentSettingsDialog (замена правой панели)."""
         if not self.chat_panel:
@@ -1375,10 +1388,36 @@ class MainWindow(QMainWindow):
             },
             allow_arbitrary_shell=bool(getattr(self.config, "allow_arbitrary_shell", False)),
             strict_offline=bool(getattr(self.config, "strict_offline", False)),
+            roles=[
+                (role.id, f"{role.icon} {role.name}") for role in self.role_manager.get_all_roles()
+            ],
+            current_role=getattr(self.chat_panel, "current_role_id", "default"),
+            role_hint=self._role_hint_for_catalog(),
             parent=self,
         )
         dialog.settings_applied.connect(self._on_agent_settings_applied)
         dialog.exec()
+
+    def _role_hint_for_catalog(self) -> str:
+        """12.4: совет по роли на основе языков каталога — не приказ."""
+        if not self.chat_panel or self.project_path is None:
+            return ""
+        try:
+            from ui.mode_presets import suggest_role_for_languages
+
+            languages = self.chat_panel.get_catalog_languages()
+            role_id = suggest_role_for_languages(languages)
+            if not role_id:
+                return ""
+            role = self.role_manager.get_role(role_id)
+            top = max(languages.items(), key=lambda kv: kv[1])[0]
+            return (
+                f"В каталоге преобладает {top} — возможно, подойдёт роль "
+                f"«{role.name}». Это только совет: роль можно не менять."
+            )
+        except Exception:
+            logger.debug("Не удалось построить совет по роли", exc_info=True)
+            return ""
 
     @Slot(dict)
     def _on_agent_settings_applied(self, settings: dict) -> None:
@@ -1397,6 +1436,9 @@ class MainWindow(QMainWindow):
         self.config.agent_max_iterations = int(settings["max_iterations"])
         self.config.chat_max_iterations = max(1, min(int(settings["max_iterations"]), 15))
         self.chat_panel.set_show_reasoning(bool(settings["show_reasoning"]))
+        role_id = settings.get("role")
+        if role_id:
+            self.chat_panel.set_current_role(str(role_id))
         if hasattr(self, "show_reasoning_check"):
             self.show_reasoning_check.blockSignals(True)
             self.show_reasoning_check.setChecked(bool(settings["show_reasoning"]))

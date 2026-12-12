@@ -646,6 +646,10 @@ class LiveEventsPanel(QWidget):
             text = text[: _PREVIEW_CHARS - 1] + "…"
         return text
 
+    def toggle_expanded(self) -> None:
+        """12.4: развернуть/свернуть ленту из пилюли статус-бара."""
+        self._toggle_body()
+
     def _toggle_body(self) -> None:
         self._expanded = not self._expanded
         self._body.setVisible(self._expanded)

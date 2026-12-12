@@ -351,6 +351,7 @@ class ResearchMixin:
             self.status_label.setText("✅ Пайплайн готов (planner + analyst)")
             self._update_pipeline_status()
             self._update_load_button()
+            self._update_model_fact_pill()
 
             if self._pipeline_selectors is not None:
                 self._pipeline_selectors.update_from_pool(pool)
@@ -385,6 +386,7 @@ class ResearchMixin:
         self.status_label.setText(f"⚠️ Оркестратор недоступен (ReAct продолжит работу): {error_msg[:100]}")
         self._update_pipeline_status()
         self._update_load_button()
+        self._update_model_fact_pill()
         # Отложенный запрос не должен «зависнуть»: пробуем одиночную модель.
         if getattr(self, "_pending_send_text", None) and not self._slm_loading:
             self.load_slm_now()

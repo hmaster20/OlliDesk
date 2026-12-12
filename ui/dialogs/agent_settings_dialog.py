@@ -47,6 +47,9 @@ class AgentSettingsDialog(QDialog):
         tools_enabled: dict[str, bool] | None = None,
         allow_arbitrary_shell: bool = False,
         strict_offline: bool = False,
+        roles: list[tuple[str, str]] | None = None,
+        current_role: str = "default",
+        role_hint: str = "",
         parent: QWidget | None = None,
     ) -> None:
         super().__init__(parent)
@@ -62,6 +65,9 @@ class AgentSettingsDialog(QDialog):
             tools_enabled=tools_enabled or {},
             allow_arbitrary_shell=allow_arbitrary_shell,
             strict_offline=strict_offline,
+            roles=roles or [],
+            current_role=current_role,
+            role_hint=role_hint,
         )
 
     def _build_ui(
@@ -76,6 +82,9 @@ class AgentSettingsDialog(QDialog):
         tools_enabled: dict[str, bool],
         allow_arbitrary_shell: bool = False,
         strict_offline: bool = False,
+        roles: list[tuple[str, str]] | None = None,
+        current_role: str = "default",
+        role_hint: str = "",
     ) -> None:
         layout = QVBoxLayout(self)
 
@@ -111,6 +120,28 @@ class AgentSettingsDialog(QDialog):
         gen_form.addRow("Max iterations (агент):", self.iterations_spin)
 
         layout.addWidget(gen_group)
+
+        # --- Роль (12.4: перенесена из верхней панели) ---
+        if roles:
+            role_group = QGroupBox("Роль (системный промпт)")
+            role_form = QFormLayout(role_group)
+            self.role_combo = QComboBox()
+            for role_id, label in roles:
+                self.role_combo.addItem(label, role_id)
+            idx = self.role_combo.findData(current_role)
+            if idx >= 0:
+                self.role_combo.setCurrentIndex(idx)
+            self.role_combo.setToolTip(
+                "Роль задаёт стиль и специализацию ответов. "
+                "Смена роли действует на следующий запрос."
+            )
+            role_form.addRow("Роль:", self.role_combo)
+            if role_hint:
+                hint = QLabel(role_hint)
+                hint.setWordWrap(True)
+                hint.setStyleSheet("font-size: 11px; color: gray;")
+                role_form.addRow("", hint)
+            layout.addWidget(role_group)
 
         # --- Отображение ---
         display_group = QGroupBox("Отображение")
@@ -310,6 +341,9 @@ class AgentSettingsDialog(QDialog):
             "mcp_enabled": self._mcp_enabled_check.isChecked(),
             "browser_mode": self._browser_mode_combo.currentData(),
             "browser_full_ack": self._browser_full_ack_check.isChecked(),
+            "role": getattr(self, "role_combo", None).currentData()
+            if getattr(self, "role_combo", None) is not None
+            else None,
         }
 
     def _on_apply(self) -> None:

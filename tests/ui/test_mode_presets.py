@@ -12,10 +12,12 @@ from core.profiles import ProfileConfig
 from state.project_settings import ProjectSettings
 from ui.mode_presets import (
     MODE_UI_ORDER,
+    languages_from_extensions,
     mode_from_index,
     mode_index,
     normalize_mode,
     preset_for_mode,
+    suggest_role_for_languages,
 )
 
 
@@ -45,9 +47,20 @@ class TestModePresets:
         assert chat.show_role_picker is False
         assert chat.allow_dual_model is False
         assert agent.show_pipeline_selectors is True
-        assert agent.show_role_picker is True
+        assert agent.show_role_picker is False
         assert agent.allow_dual_model is True
         assert "Plan" not in agent.label
+
+    def test_role_hint_prefers_dominant_language(self) -> None:
+        assert suggest_role_for_languages({"yaml": 90, "python": 12}) == "python_dev"
+        assert suggest_role_for_languages({"csharp": 30, "python": 5}) == "csharp_dev"
+        assert suggest_role_for_languages({"markdown": 100}) is None
+        assert suggest_role_for_languages({}) is None
+
+    def test_languages_from_extensions(self) -> None:
+        langs = languages_from_extensions([".py", ".PY", ".cs", ".tsx", ".txt", ""])
+        assert langs == {"python": 2, "csharp": 1, "tsx": 1}
+        assert suggest_role_for_languages(langs) == "python_dev"
 
     def test_project_settings_normalizes_plan(self, tmp_path) -> None:
         (tmp_path / ".ollidesk").mkdir()
@@ -78,6 +91,7 @@ def panel(qapp, tmp_path):
     yield p
     with contextlib.suppress(Exception):
         p.shutdown()
+    qapp.processEvents()
     p.deleteLater()
 
 
@@ -112,8 +126,9 @@ class TestChatPanelModes:
         panel.set_mode_by_name("chat")
         panel.set_mode_by_name("agent")
         assert panel._current_mode() == AgentMode.AGENT
-        assert panel.role_combo.isHidden() is False
-        assert panel.role_label.isHidden() is False
+        # 12.4: роль живёт в ⚙, поэтому пикер скрыт в обоих режимах.
+        assert panel.role_combo.isHidden()
+        assert panel.role_label.isHidden()
         assert panel.rag_toggle.isHidden()
         assert panel.clean_toggle.isHidden()
         if panel._pipeline_selectors is not None:

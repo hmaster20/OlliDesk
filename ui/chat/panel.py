@@ -97,6 +97,7 @@ from ui.mode_presets import (
     normalize_mode,
     preset_for_mode,
 )
+from ui.theme import get_colors
 from ui.widgets.auto_scroll import AutoScrollArea
 from ui.widgets.collapsed_placeholder import CollapsedPlaceholder
 from ui.widgets.command_completer import CommandCompleter
@@ -932,8 +933,9 @@ class ChatPanel(QWidget, BackendsMixin, ResearchMixin, OllamaModelsMixin):
         if _cfg_for_profiles is not None:
             self._profiles_selector = ProfilesSelector(_cfg_for_profiles)
             self._profiles_selector.profile_changed.connect(self._on_profile_changed)
-            # 12.3: профили как видимая сущность убраны — их семантика в
-            # пресетах Chat и тумблерах ниже.
+            # 12.3/12.4: профили как видимая сущность убраны — их семантика
+            # в пресетах Chat и тумблерах. Виджет остаётся в дереве (для
+            # совместимости), но всегда скрыт.
             self._profiles_selector.setVisible(False)
             top_bar.addWidget(self._profiles_selector)
 
@@ -950,7 +952,6 @@ class ChatPanel(QWidget, BackendsMixin, ResearchMixin, OllamaModelsMixin):
         self._chat_toggles = (self.rag_toggle, self.clean_toggle)
         for toggle in self._chat_toggles:
             toggle.setVisible(False)
-            top_bar.addWidget(toggle)
         self._applying_chat_toggle = False
         self._agent_dual_model: bool | None = None
 
@@ -970,6 +971,7 @@ class ChatPanel(QWidget, BackendsMixin, ResearchMixin, OllamaModelsMixin):
 
         self.role_label = QLabel("Роль:")
         self.role_label.setStyleSheet("font-size: 13px; padding: 4px;")
+        self.role_label.setVisible(False)
         top_bar.addWidget(self.role_label)
 
         self.role_combo = QComboBox()
@@ -992,11 +994,11 @@ class ChatPanel(QWidget, BackendsMixin, ResearchMixin, OllamaModelsMixin):
             "не перегенерируется."
         )
         self.role_combo.currentIndexChanged.connect(self._on_role_changed)
+        self.role_combo.setVisible(False)
         top_bar.addWidget(self.role_combo)
 
         self.model_label = QLabel("Модель:")
         self.model_label.setStyleSheet("font-size: 13px; padding: 4px;")
-        top_bar.addWidget(self.model_label)
 
         self.model_combo = QComboBox()
         self.model_combo.setEditable(True)
@@ -1008,11 +1010,17 @@ class ChatPanel(QWidget, BackendsMixin, ResearchMixin, OllamaModelsMixin):
         self.refresh_models_btn.setToolTip("Проверить поддержку инструментов моделями")
         self.refresh_models_btn.setStyleSheet("font-size: 14px; padding: 2px 8px;")
         self.refresh_models_btn.clicked.connect(self.refresh_models_requested.emit)
-        top_bar.addWidget(self.refresh_models_btn)
 
         self.model_status_label = QLabel("")
         self.model_status_label.setStyleSheet("font-size: 12px; padding: 4px 8px; color: gray;")
-        top_bar.addWidget(self.model_status_label)
+
+        # 12.4: пилюля ФАКТА модели (что реально обслужит запрос) — отдельно
+        # от Ollama-селектора; обновляется из `_client_and_model`/spec пула.
+        self.model_fact_pill = QLabel("")
+        self.model_fact_pill.setObjectName("modelFactPill")
+        self.model_fact_pill.setStyleSheet("font-size: 12px; padding: 3px 10px; border-radius: 10px;")
+        self.model_fact_pill.setToolTip("Фактическая модель, которая обслужит следующий запрос")
+        self.backend_status_changed.connect(self._update_model_fact_pill)
 
         # [12.2] Явная загрузка локальной модели: в ленивом режиме модель
         # не поднимается при старте, только по этой кнопке или первому запросу.
@@ -1025,7 +1033,6 @@ class ChatPanel(QWidget, BackendsMixin, ResearchMixin, OllamaModelsMixin):
         self.load_model_btn.setStyleSheet("font-size: 12px; padding: 3px 8px;")
         self.load_model_btn.clicked.connect(self.load_slm_now)
         self.load_model_btn.setVisible(False)
-        top_bar.addWidget(self.load_model_btn)
 
         # Состояние кнопки зависит от того, загружена ли модель; любой
         # статус бэкенда (включая «не загружена») обновляет её.
@@ -1057,11 +1064,6 @@ class ChatPanel(QWidget, BackendsMixin, ResearchMixin, OllamaModelsMixin):
             top_bar.addWidget(self._pipeline_selectors, stretch=1)
 
         self.model_combo.currentIndexChanged.connect(self._on_model_changed)
-        top_bar.addWidget(self.model_combo)
-
-        mode_label = QLabel("Режим:")
-        mode_label.setStyleSheet("font-size: 13px; padding: 4px; margin-left: 8px;")
-        top_bar.addWidget(mode_label)
 
         self.mode_combo = QComboBox()
         self.mode_combo.addItems(["💬 Chat", "🤖 Agent"])
@@ -1072,7 +1074,6 @@ class ChatPanel(QWidget, BackendsMixin, ResearchMixin, OllamaModelsMixin):
         # сам выставил tooltip для текущего элемента.
         self.mode_combo.currentIndexChanged.connect(self._on_mode_changed)
         self.mode_combo.setCurrentIndex(mode_index("agent"))
-        top_bar.addWidget(self.mode_combo)
 
         self.gear_btn = QPushButton("⚙")
         self.gear_btn.setToolTip("Настройки агента")
@@ -1086,17 +1087,23 @@ class ChatPanel(QWidget, BackendsMixin, ResearchMixin, OllamaModelsMixin):
 
         top_bar.addStretch()
 
+        # 12.4: «Очистить» убрано из верхней панели — очистка только через
+        # контекстное меню сессии в сайдбаре. Виджет сохранён для API.
         self.clear_btn = QPushButton("Очистить")
         self.clear_btn.setStyleSheet("font-size: 13px; padding: 4px 12px;")
         self.clear_btn.clicked.connect(self._clear_chat)
-        top_bar.addWidget(self.clear_btn)
+        self.clear_btn.setParent(self)
+        self.clear_btn.setVisible(False)
 
         layout.addLayout(top_bar)
 
+        # 12.4: токены темы вместо захардкоженных цветов (белая полоса в тёмной теме).
+        colors = get_colors("dark" if self._is_dark else "light")
+
         self.tool_status_label = QLabel("🔧 Инструменты активны")
         self.tool_status_label.setStyleSheet(
-            "font-size: 12px; padding: 4px 8px; background: #e8f5e9;"
-            " color: #2e7d32; border: 1px solid #a5d6a7;"
+            f"font-size: 12px; padding: 4px 8px; background: {colors.surface_alt};"
+            f" color: {colors.success}; border: 1px solid {colors.success};"
             " border-radius: 4px; margin: 2px 0;"
         )
         self.tool_status_label.setVisible(False)
@@ -1105,7 +1112,8 @@ class ChatPanel(QWidget, BackendsMixin, ResearchMixin, OllamaModelsMixin):
         # [9.5] AutoScrollArea — «прилипание к нижней кромке» + кнопка «▼ Вниз».
         self.scroll_area = AutoScrollArea()
         self.scroll_area.setStyleSheet(
-            "QScrollArea { border: 1px solid #ccc; border-radius: 4px; background: transparent; }"
+            f"QScrollArea {{ border: 1px solid {colors.border};"
+            " border-radius: 4px; background: transparent; }"
         )
 
         self.scroll_content = QWidget()
@@ -1120,7 +1128,8 @@ class ChatPanel(QWidget, BackendsMixin, ResearchMixin, OllamaModelsMixin):
 
         self.status_label = QLabel("Готов к работе")
         self.status_label.setStyleSheet(
-            "font-size: 12px; color: gray; padding: 4px 8px; background: #f5f5f5; border-radius: 4px;"
+            f"font-size: 12px; color: {colors.text_muted}; padding: 4px 8px;"
+            f" background: {colors.surface_alt}; border-radius: 4px;"
         )
         self.status_label.setWordWrap(True)
         layout.addWidget(self.status_label)
@@ -1131,13 +1140,35 @@ class ChatPanel(QWidget, BackendsMixin, ResearchMixin, OllamaModelsMixin):
         self._qt_event_bus.event_emitted.connect(self._on_bus_event)
         layout.addWidget(self.live_events_panel)
 
+        # 12.4: композер — сегмент [Chat|Agent], тумблеры Chat, факт модели.
+        self.model_fact_pill.setStyleSheet(
+            f"font-size: 12px; padding: 3px 10px; border-radius: 10px;"
+            f" background: {colors.surface_alt}; color: {colors.text};"
+        )
+        composer_bar = QHBoxLayout()
+        composer_bar.setContentsMargins(0, 2, 0, 2)
+        composer_bar.setSpacing(6)
+        composer_bar.addWidget(self.mode_combo)
+        for toggle in self._chat_toggles:
+            composer_bar.addWidget(toggle)
+        composer_bar.addStretch()
+        # Ollama-селектор (скрывается миксином, если Ollama выключена).
+        self.model_label.setVisible(False)
+        composer_bar.addWidget(self.model_label)
+        composer_bar.addWidget(self.model_combo)
+        composer_bar.addWidget(self.refresh_models_btn)
+        composer_bar.addWidget(self.model_status_label)
+        composer_bar.addWidget(self.model_fact_pill)
+        composer_bar.addWidget(self.load_model_btn)
+        layout.addLayout(composer_bar)
+
         input_layout = QHBoxLayout()
 
         self.input_edit = QTextEdit()
         self.input_edit.setPlaceholderText(DEFAULT_PLACEHOLDER)
         self.input_edit.setFixedHeight(100)
         self.input_edit.setStyleSheet(
-            "font-size: 14px; padding: 8px; border: 1px solid #ccc; border-radius: 4px;"
+            f"font-size: 14px; padding: 8px; border: 1px solid {colors.border}; border-radius: 4px;"
         )
         self.input_edit.setAcceptRichText(False)
         self.input_edit.installEventFilter(self)
@@ -1361,16 +1392,18 @@ class ChatPanel(QWidget, BackendsMixin, ResearchMixin, OllamaModelsMixin):
                     self._agent_dual_model = bool(self._pipeline_selectors._config.slm.dual_model)
                 self._pipeline_selectors.set_dual_model(False)
             self._pipeline_selectors.setVisible(preset.show_pipeline_selectors)
+        # 12.4: профили и роль убраны из верхней панели (роль — в ⚙).
         if self._profiles_selector is not None:
-            self._profiles_selector.setVisible(preset.show_profiles_selector)
-        self.role_label.setVisible(preset.show_role_picker)
-        self.role_combo.setVisible(preset.show_role_picker)
+            self._profiles_selector.setVisible(False)
+        self.role_label.setVisible(False)
+        self.role_combo.setVisible(False)
         self.project_tree_btn.setVisible(preset.show_project_tree_button)
 
         for toggle in self._chat_toggles:
             toggle.setVisible(normalized == "chat")
-        if normalized == "chat":
-            self._set_default_role()
+
+        self._update_model_fact_pill()
+        self._update_load_button()
 
         if getattr(self, "_ui_ready", False):
             self._apply_profile_for_mode(normalized)
@@ -1393,17 +1426,6 @@ class ChatPanel(QWidget, BackendsMixin, ResearchMixin, OllamaModelsMixin):
             self._apply_profile(profile, emit_signal=True)
         except Exception:
             logger.debug("Не удалось применить пресет режима", exc_info=True)
-
-    def _set_default_role(self) -> None:
-        """В Chat роль принудительно default — пикера нет."""
-        if not self.role_manager:
-            return
-        idx = self.role_combo.findData("default")
-        if idx >= 0:
-            self.role_combo.blockSignals(True)
-            self.role_combo.setCurrentIndex(idx)
-            self.role_combo.blockSignals(False)
-        self.current_role_id = "default"
 
     def _on_chat_toggle_changed(self, _checked: bool) -> None:
         """Тумблеры Chat: «Документы» (research) / «Чистый диалог» (learning)."""
@@ -1438,6 +1460,7 @@ class ChatPanel(QWidget, BackendsMixin, ResearchMixin, OllamaModelsMixin):
         payload = self._settings_payload()
         payload.setdefault("model", "")  # RULE_BASED/None → пустая модель
         payload["show_reasoning"] = self._show_reasoning
+        payload["role"] = self.current_role_id
         return payload
 
     def apply_settings(self, settings: dict) -> None:
@@ -1448,6 +1471,8 @@ class ChatPanel(QWidget, BackendsMixin, ResearchMixin, OllamaModelsMixin):
         if 0 <= idx < self.mode_combo.count():
             self.mode_combo.setCurrentIndex(idx)
         self._show_reasoning = bool(settings.get("show_reasoning", True))
+        if settings.get("role"):
+            self.set_current_role(str(settings["role"]))
 
         # Подхватываем сохраненный выбор моделей для этого проекта
         if self._pipeline_selectors is not None:
@@ -1461,7 +1486,18 @@ class ChatPanel(QWidget, BackendsMixin, ResearchMixin, OllamaModelsMixin):
 
     def _scroll_to_bottom(self):
         """Скроллит к нижней кромке, только если пользователь там."""
-        self.scroll_area.scroll_to_bottom_if_sticky()
+        try:
+            import shiboken6
+
+            _is_valid = shiboken6.isValid
+        except ImportError:
+            _is_valid = None  # type: ignore[assignment]
+        if _is_valid is not None and not _is_valid(self):
+            return
+        area = getattr(self, "scroll_area", None)
+        if area is None or (_is_valid is not None and not _is_valid(area)):
+            return
+        area.scroll_to_bottom_if_sticky()
 
     def _scroll_to_bottom_force(self):
         """Принудительный скролл к нижней кромке (для Cmd+End)."""
@@ -1675,6 +1711,48 @@ class ChatPanel(QWidget, BackendsMixin, ResearchMixin, OllamaModelsMixin):
         loaded = self._slm_client is not None or self._model_pool is not None
         btn.setVisible(self._config_slm_enabled() and not loaded)
         btn.setEnabled(not self._slm_loading)
+
+    def _update_model_fact_pill(self, *_args) -> None:
+        """12.4: пилюля показывает ФАКТИЧЕСКУЮ модель, а не выбор конфига.
+
+        Источник истины — `_client_and_model` (ModelPool → роль режима,
+        fallback `_slm_client`). Для незагруженной локальной модели честно
+        пишем «не загружена», чтобы UI не выдавал 30B за обслуживающую 3B.
+        """
+        pill = getattr(self, "model_fact_pill", None)
+        if pill is None:
+            return
+
+        backend = self._router.active_backend
+        tooltip = ""
+        if backend == BackendType.LOCAL_SLM:
+            if self._model_pool is not None:
+                role = self._role_for_mode(self._current_mode())
+                try:
+                    spec = self._model_pool.spec(role)
+                    name = Path(spec.model_id).name.removesuffix(".gguf")
+                    text = f"🧠 {role.value[:4]}: {name[:24]}"
+                    tooltip = f"Модель пула для режима {role.value}: {spec.model_id}"
+                except Exception:
+                    logger.debug("Не удалось прочитать spec роли для пилюли", exc_info=True)
+                    text = "🧠 локальная модель"
+            elif self._slm_client is not None:
+                name = Path(self._slm_model_name).name if self._slm_model_name else "local"
+                text = f"🧠 {name[:28]}"
+                tooltip = f"Локальная модель: {self._slm_model_name or name}"
+            else:
+                text = "💤 Модель не загружена"
+                tooltip = "Локальная модель не в памяти — загрузится по запросу или кнопкой «⚡»."
+        elif backend == BackendType.OLLAMA:
+            model = self.active_model_name()
+            text = f"🌐 {model[:32]}"
+            tooltip = f"Ollama-модель: {model}"
+        else:
+            text = "⚙ rule-based"
+            tooltip = "LLM не активен — ответы по правилам."
+
+        pill.setText(text)
+        pill.setToolTip(tooltip or text)
 
     def _resume_pending_send(self) -> None:
         """[12.2] Выполняет запрос, отложенный до ленивой загрузки SLM."""
@@ -2542,6 +2620,17 @@ class ChatPanel(QWidget, BackendsMixin, ResearchMixin, OllamaModelsMixin):
             self.live_events_panel.append_event(kind, payload)
         if self._dashboard is not None:
             self._dashboard.set_last_event_tooltip(kind, payload)
+            if self.live_events_panel is not None:
+                self._dashboard.set_event_count(
+                    self.live_events_panel.event_count,
+                    f"Событий в ленте: {self.live_events_panel.event_count}\n"
+                    "Клик — развернуть/свернуть LiveEventsPanel",
+                )
+
+    def toggle_live_events(self) -> None:
+        """12.4: пилюля «📡 N» разворачивает существующую ленту событий."""
+        if self.live_events_panel is not None:
+            self.live_events_panel.toggle_expanded()
 
     @Slot(str)
     def _on_status_event(self, text: str):
@@ -3182,11 +3271,12 @@ class ChatPanel(QWidget, BackendsMixin, ResearchMixin, OllamaModelsMixin):
     def _on_tools_status_changed(self, active: bool):
         if self._dashboard is not None:
             self._dashboard.set_tools_active(active)
+        colors = get_colors("dark" if self._is_dark else "light")
         if active:
             self.tool_status_label.setText("🔧 Инструменты активны")
             self.tool_status_label.setStyleSheet(
-                "font-size: 12px; padding: 4px 8px; background: #e8f5e9;"
-                " color: #2e7d32; border: 1px solid #a5d6a7;"
+                f"font-size: 12px; padding: 4px 8px; background: {colors.surface_alt};"
+                f" color: {colors.success}; border: 1px solid {colors.success};"
                 " border-radius: 4px; margin: 2px 0;"
             )
         else:
@@ -3194,8 +3284,8 @@ class ChatPanel(QWidget, BackendsMixin, ResearchMixin, OllamaModelsMixin):
                 "⚠️ Инструменты отключены — модель не поддерживает вызов инструментов."
             )
             self.tool_status_label.setStyleSheet(
-                "font-size: 12px; padding: 4px 8px; background: #fff3e0;"
-                " color: #e65100; border: 1px solid #ffcc80;"
+                f"font-size: 12px; padding: 4px 8px; background: {colors.surface_alt};"
+                f" color: {colors.warning}; border: 1px solid {colors.warning};"
                 " border-radius: 4px; margin: 2px 0;"
             )
         self.tool_status_label.setVisible(True)
@@ -3310,6 +3400,16 @@ class ChatPanel(QWidget, BackendsMixin, ResearchMixin, OllamaModelsMixin):
             role_id = self.role_combo.itemData(index)
             self.current_role_id = role_id
             logger.info(f"Смена роли на: {role_id}")
+
+    def set_current_role(self, role_id: str) -> None:
+        """12.4: роль выбирается в ⚙; применяем к следующему запросу."""
+        if not role_id:
+            return
+        idx = self.role_combo.findData(role_id)
+        if idx >= 0:
+            self.role_combo.setCurrentIndex(idx)
+        else:
+            self.current_role_id = role_id
 
     def get_current_role_prompt(self) -> str:
         if self.role_manager:
@@ -3638,6 +3738,7 @@ class ChatPanel(QWidget, BackendsMixin, ResearchMixin, OllamaModelsMixin):
         self._sync_dashboard()
         if self._dashboard is not None:
             self._dashboard.set_activity_state(self._activity_state)
+            self._dashboard.set_mode(self._current_mode().value)
 
     def set_theme(self, theme: str) -> None:
         """Переключает тему чата (light / dark)."""
@@ -3855,6 +3956,24 @@ class ChatPanel(QWidget, BackendsMixin, ResearchMixin, OllamaModelsMixin):
         if not self.project_root:
             return ""
         return self._project_service.build_git_context(self.project_root, mode=self._current_mode())
+
+    def get_catalog_languages(self) -> dict[str, int]:
+        """12.4: языки каталога для совета по роли в ⚙.
+
+        Считаем по расширениям из `project_state.json` (результат индексации),
+        а не через полный `analyze_project` — совет не должен блокировать GUI.
+        """
+        if not self.project_root:
+            return {}
+        try:
+            from ui.indexing_controller import ProjectState
+            from ui.mode_presets import languages_from_extensions
+
+            state = ProjectState.load(Path(self.project_root))
+            return languages_from_extensions(meta.extension for meta in state.values())
+        except Exception:
+            logger.debug("Не удалось получить языки каталога", exc_info=True)
+            return {}
 
     def _ensure_memory_service(self) -> MemoryService | None:
         """ленивое создание MemoryService."""
