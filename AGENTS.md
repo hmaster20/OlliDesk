@@ -118,7 +118,8 @@ OlliDesk/
 │   │                        # LiveEventsPanel, QtEventBus
 │   ├── file_tree_controller.py    # FileTreeController + GitStatusDelegate
 │   ├── file_tree_delegate.py      # Git-подсветка + QThreadPool
-│   ├── indexing_controller.py     # IndexingController + IndexingThread + ProjectState
+│   ├── indexing_controller.py     # IndexingController + IndexingThread (QProcess) + ProjectState
+│   ├── indexing_worker.py         # Процесс-воркер: скан/чтение/чанкинг, JSON Lines
 │   ├── ollama_controller.py       # OllamaController + ModelCheckThread (резервный бэкенд)
 │   ├── menus.py             # AppMenuBar
 │   ├── command_registry.py  # CommandRegistry + PaletteCommand
@@ -538,7 +539,8 @@ MainWindow (QMainWindow, ui/main_window.py) — корень композици�
 | `ui/chat/research_passport.py` | `ChatResearchPassport`: финальный паспорт исследования — выводы агента, KPI, прочитанные файлы, гипотезы, копирование в Markdown |
 | `ui/file_tree_delegate.py` | Git-подсветка в дереве, `git status --porcelain` в `QThreadPool` (`_GitStatusWorker`), `_running`-флаг |
 | `ui/file_tree_controller.py` | `FileTreeController`: `QTreeView` + `GitStatusDelegate` + файловые операции. Сигналы: `file_open_requested`, `file_renamed`, `file_deleted`, `branch_changed`, `file_diff_requested` |
-| `ui/indexing_controller.py` | `IndexingThread` + `ProjectState` + `IndexingController`. Сигналы: `progress`, `finished`, `error`, `summary`; `state_ready` из worker'а |
+| `ui/indexing_controller.py` | `IndexingThread` + `ProjectState` + `IndexingController`. **2.3-мин**: `IndexingThread` ведёт kill-safe `QProcess`-воркер (`ui/indexing_worker.py`) и применяет чанки к `VectorStore` (эмбеддинги/ChromaDB — основной процесс). Протокол JSON Lines через временные файлы (`--input`/`--output`), не stdout: frozen-GUI может быть без stdout. Отмена — `request_cancel()` + `QProcess.kill()`. Сигналы: `progress`, `finished`, `error`, `summary`; `state_ready` из воркера |
+| `ui/indexing_worker.py` | **2.3-мин** Процесс-воркер индексации: `run_worker(stdin, stdout)`, `main(argv)` (`--input/--output`), `index_config_payload`, `encode_state`/`decode_state`. Выполняет скан/чтение/извлечение/чанкинг; сообщения `plan` → `file` → `done`/`error`. Запуск: `python -m ui.indexing_worker` (source) или `OlliDesk --index-worker` (frozen, ветка в `main.py`) |
 | `ui/menus.py` | `AppMenuBar` — меню + Recent Projects + тумблеры + профили; `set_config()`, `set_recent_projects()`, `_refresh_profiles_menu()`. Новые пункты: `export_chat_requested`, `profile_selected`, `profile_editor_requested`, `benchmark_requested`, `command_palette_requested`, `permissions_requested`, `memory_requested` |
 | `ui/command_registry.py` | `CommandRegistry`, `PaletteCommand` |
 | `ui/theme.py` | `ColorTokens`/`TypographyTokens`/`SpacingTokens`/`RadiusTokens`, `_build_qss`, `DARK_STYLESHEET`/`LIGHT_STYLESHEET`, `get_colors`, `get_stylesheet` |
@@ -1111,4 +1113,14 @@ uv run pytest --cov=agents --cov=core --cov=fs --cov=state --cov=tools --cov=ui 
     в ⚙; смена режима её не сбрасывает; совет по языкам — из `project_state.json`, не
     `analyze_project`. Статус-бар mode-aware (`_MODE_PILLS`), пустые «—» и отключённые
     пилюли скрыты, «📡 N» разворачивает `LiveEventsPanel`. `clear_btn` скрыт (очистка —
-    в контекстном меню сессии). Полная приёмка 12.4 ждёт 2.3-мин и 5.6 (чужие блокеры).
+    в контекстном меню сессии). Полная приёмка 12.4 ждёт 5.6 (блокер вложений);
+    2.3-мин (безопасная отмена индексации) закрыта.
+44. **Индексация — гибридный процесс (2.3-мин).** `IndexingThread` не сканирует проект
+    сам: он запускает `ui/indexing_worker.py` через `QProcess` (source: `python -m
+    ui.indexing_worker`, frozen: `exe --index-worker`). Воркер делает только скан/чтение/
+    чанкинг и стримит JSON Lines в файл `--output`; входной JSON — `--input`. Эмбеддинги
+    и запись в ChromaDB остаются в основном процессе (`VectorStore`): один писатель, одна
+    embed-модель, без кросс-процессных блокировок. `request_cancel()` убивает процесс —
+    GUI не ждёт скан. Транспорт намеренно файловый: у frozen-сборки `console=False`
+    stdout может отсутствовать. При `chunks=[]` старые чанки файла удаляются (иначе в
+    выдаче остаётся устаревший текст). Регрессия: `tests/ui/test_indexing_process.py`.

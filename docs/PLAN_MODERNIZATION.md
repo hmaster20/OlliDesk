@@ -135,7 +135,7 @@ gpt-oss: harmony-каналы (`<|channel|>…to=functions…<|message|>`).
       Минимум до 12.1: generation-счётчик (отбрасывать сигналы устаревшего потока) +
       отписка сигналов при `configure()`. Реализовано в `IndexingController`:
       `generation` + проверка `sender()`, отсоединение/удержание старых потоков.
-      Полный вариант — `IndexingProcess` (ниже), остаётся в 2.3.
+      Полный вариант — гибридный `IndexingProcess` (ниже), реализован в 2.3-мин.
 - [x] **Гарантированная отмена `asyncio`-задач** (`asyncio.Task.cancel()`) вместо флага
       `cancel_request()`. `AgentChatThread` держит `_asyncio_task`, `request_cancel()`
       кооперативно будит ожидание tool-подтверждения и вызывает `Task.cancel()` в loop
@@ -149,16 +149,19 @@ gpt-oss: harmony-каналы (`<|channel|>…to=functions…<|message|>`).
       `MainWindow._stop_all_threads` вызывает `_stop_generation(allow_terminate=False)`,
       `ChatPanel.shutdown` дополнительно ждёт `AgentChatThread` до 5 с. Если поток не
       завершился — только предупреждение, без `terminate()` (состояние asyncio не рушится).
-- [ ] **`[новое]` Долгие задачи — в отдельные процессы** (`multiprocessing`/`QProcess`):
-  - **`ui/indexing_controller.py`**: `IndexingThread` → `IndexingProcess` (можно
-    убить без «залипания» GUI); при `kill()` — потеря только прогресса одного
-    проекта, не всего приложения.
-  - **`agents/lsp_bridge.py`**: LSP-сервер уже subprocess — добавить `QProcess`-обёртку
+- [~] **`[новое]` Долгие задачи — в отдельные процессы** (`multiprocessing`/`QProcess`):
+  - [x] **`ui/indexing_controller.py`**: `IndexingThread` → гибридный `IndexingProcess`.
+    Скан/чтение/чанкинг выполняет отдельный процесс `ui/indexing_worker.py`
+    (`QProcess`, JSON Lines через временные файлы — устойчиво к frozen-GUI без stdout);
+    эмбеддинги и запись в ChromaDB остаются в основном процессе: один писатель, одна
+    embed-модель, никакой кросс-процессной блокировки. `request_cancel()` →
+    `QProcess.kill()`: GUI не «залипает», теряется только прогресс текущего проекта.
+  - [ ] **`agents/lsp_bridge.py`**: LSP-сервер уже subprocess — добавить `QProcess`-обёртку
     для управления жизненным циклом из GUI-потока (сейчас `subprocess.Popen` через
     `asyncio.create_subprocess_exec`, что на Windows иногда висит при kill).
-  - **`agents/slm_optimizer.py`**: тяжёлый benchmark (4.7.B) — в отдельный процесс.
+  - [ ] **`agents/slm_optimizer.py`**: тяжёлый benchmark (4.7.B) — в отдельный процесс.
   - **Правило:** поток нельзя убить чисто, процесс — можно; для задач >5 с — только процесс.
-  - **Тесты:** `tests/ui/test_indexing_process.py` (mock `QProcess`).
+  - **Тесты:** `tests/ui/test_indexing_process.py` (mock `QProcess`) — ✅ для индексации.
 
 ### 2.4 QCommandLine вместо QAction — `[ ]`
 
@@ -1273,8 +1276,9 @@ _detect_and_load_slm`; `set_project_root → QTimer(1500, _ensure_orchestrator)`
 - [ ] **`py-spy` в CI** для профилирования GUI-потока (2.3): `py-spy record` на
       10-секундном smoke-тесте, порог — ни одна функция не блокирует GUI > 100 мс.
       Пока не начато.
-- [ ] **`multiprocessing`/`QProcess` для индексации** (2.3): `IndexingProcess` вместо
-      `IndexingThread`, `LSPProcess` для LSP. Пока не начато.
+- [~] **`multiprocessing`/`QProcess` для индексации** (2.3): `IndexingProcess` вместо
+      `IndexingThread` — ✅ гибридный воркер (скан/чанкинг в процессе, запись в ChromaDB
+      в основном процессе); `LSPProcess` для LSP — остаётся.
 - [ ] **`pyproject.toml`: группы `bench`, `search`, `browser`**:
       - `bench` — `pytest-benchmark`.
       - `search` — ничего (SearXNG/OpenSERP клиенты — только HTTP, не тянут пакетов).
