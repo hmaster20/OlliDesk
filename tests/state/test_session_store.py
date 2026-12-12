@@ -175,3 +175,36 @@ class TestDeleteSession:
         store.delete_session(sid)
         assert store.get_history(sid) == []
         assert store.list_sessions("proj") == []
+
+
+class TestProjectsRegistry:
+    """12.4: закрепление и удаление логических групп чатов."""
+
+    def test_pin_orders_projects_first(self, store: SessionStore) -> None:
+        store.create_project("Первая")
+        second = store.create_project("Вторая")
+        store.set_project_pinned(second, True)
+        assert store.list_projects()[0]["id"] == second
+        store.set_project_pinned(second, False)
+        project = store.get_project(second)
+        assert project is not None
+        assert project["pinned"] is False
+
+    def test_delete_project_keeps_chats_when_not_deleting(self, store: SessionStore) -> None:
+        pid = store.create_project("Группа")
+        sid = store.create_session("global", title="Чат", project_id=pid)
+        assert store.delete_project(pid, delete_sessions=False) == 1
+        assert store.get_project(pid) is None
+        session = store.get_session(sid)
+        assert session is not None
+        assert session.project_id is None
+
+    def test_delete_project_with_sessions_removes_them(self, store: SessionStore) -> None:
+        pid = store.create_project("Группа")
+        sid = store.create_session("global", title="Чат", project_id=pid)
+        store.save_message(sid, ChatMessage(role="user", content="привет"))
+        assert store.delete_project(pid, delete_sessions=True) == 1
+        assert store.get_project(pid) is None
+        assert store.get_session(sid) is None
+        assert store.get_history(sid) == []
+

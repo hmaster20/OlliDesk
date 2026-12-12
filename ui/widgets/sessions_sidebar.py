@@ -5,8 +5,9 @@
   * «Чаты» — сессии без проекта (`project_id IS NULL`, `project_path="global"`).
 
 Сайдбар только показывает данные и выполняет операции над сессиями
-(переименовать/удалить/экспорт/переместить/очистить историю). Открытие
-сессии делегируется сигналом `session_chosen` → `MainWindow._load_session_by_id`,
+(переименовать/удалить/экспорт/переместить/очистить историю) и группами
+(новый чат/переименовать/закрепить/расформировать/удалить вместе с чатами).
+Открытие сессии делегируется сигналом `session_chosen` → `MainWindow._load_session_by_id`,
 чтобы каталог грузился/выгружался по семантике 12.1.
 """
 
@@ -43,6 +44,7 @@ class SessionsSidebar(QWidget):
 
     session_chosen = Signal(str)
     new_chat_requested = Signal()
+    new_chat_in_project_requested = Signal(str)  # project_id
     session_deleted = Signal(str)
 
     def __init__(self, session_store: SessionStore, parent: QWidget | None = None) -> None:
@@ -146,7 +148,9 @@ class SessionsSidebar(QWidget):
                 if self._search_text and not sessions:
                     continue
                 name = str(project.get("name") or "Проект")
-                group = QTreeWidgetItem([f"📁 {name}"])
+                pinned = bool(project.get("pinned"))
+                label = f"📁 {name}" + (" 📌" if pinned else "")
+                group = QTreeWidgetItem([label])
                 group.setData(0, _ROLE_PROJECT, pid)
                 group.setToolTip(0, str(project.get("path") or "Без каталога"))
                 self.tree.addTopLevelItem(group)
@@ -213,8 +217,10 @@ class SessionsSidebar(QWidget):
         if item is None:
             return None, None
         session_id = item.data(0, _ROLE_SESSION)
-        project_id = item.data(0, _ROLE_PROJECT)
-        return (str(session_id) if session_id else None, str(project_id) if project_id else None)
+        project_value = item.data(0, _ROLE_PROJECT)
+        # Пустая строка — псевдогруппа «Чаты», а `None` — обычный чат.
+        project_id = None if project_value is None else str(project_value)
+        return (str(session_id) if session_id else None, project_id)
 
     @Slot(QTreeWidgetItem, int)
     def _on_item_activated(self, item: QTreeWidgetItem, _column: int) -> None:
@@ -225,9 +231,13 @@ class SessionsSidebar(QWidget):
 
     @Slot(object)
     def _show_context_menu(self, pos) -> None:
-        session_id, _project_id = self._session_id_at(pos)
-        if not session_id:
-            return
+        session_id, project_id = self._session_id_at(pos)
+        if session_id:
+            self._session_menu(session_id, pos)
+        elif project_id is not None:
+            self._group_menu(project_id, pos)
+
+    def _session_menu(self, session_id: str, pos) -> None:
         menu = QMenu(self)
         menu.addAction("Переименовать…", lambda: self._rename_session(session_id))
         menu.addAction("Экспортировать…", lambda: self._export_session(session_id))
@@ -235,6 +245,38 @@ class SessionsSidebar(QWidget):
         menu.addSeparator()
         menu.addAction("Очистить историю…", lambda: self._clear_history(session_id))
         menu.addAction("Удалить сессию…", lambda: self._delete_session(session_id))
+        menu.exec(self.tree.viewport().mapToGlobal(pos))
+
+    def _group_menu(self, project_id: str, pos) -> None:
+        menu = QMenu(self)
+        if not project_id:
+            # Псевдогруппа «Чаты»: это не реестровый проект.
+            menu.addAction("Новый чат", self.new_chat_requested.emit)
+            menu.exec(self.tree.viewport().mapToGlobal(pos))
+            return
+
+        project = self._store.get_project(project_id)
+        if project is None:
+            return
+        pinned = bool(project.get("pinned"))
+        menu.addAction(
+            "Новый чат в группе",
+            lambda: self.new_chat_in_project_requested.emit(project_id),
+        )
+        menu.addAction("Переименовать группу…", lambda: self._rename_project(project_id))
+        menu.addAction(
+            "Открепить" if pinned else "Закрепить",
+            lambda: self._set_project_pinned(project_id, not pinned),
+        )
+        menu.addSeparator()
+        menu.addAction(
+            "Расформировать группу (чаты останутся)",
+            lambda: self._dissolve_project(project_id),
+        )
+        menu.addAction(
+            "Удалить группу и чаты…",
+            lambda: self._delete_project(project_id),
+        )
         menu.exec(self.tree.viewport().mapToGlobal(pos))
 
     def _session_title(self, session_id: str) -> str:
@@ -250,6 +292,57 @@ class SessionsSidebar(QWidget):
             return
         self._store.rename_session(session_id, title)
         self.refresh()
+
+    def _rename_project(self, project_id: str) -> None:
+        project = self._store.get_project(project_id)
+        if project is None:
+            return
+        current = str(project.get("name") or "")
+        name, ok = QInputDialog.getText(self, "Переименовать группу", "Название:", text=current)
+        if not ok or not name.strip():
+            return
+        self._store.rename_project(project_id, name)
+        self.refresh()
+
+    def _set_project_pinned(self, project_id: str, pinned: bool) -> None:
+        self._store.set_project_pinned(project_id, pinned)
+        self.refresh()
+
+    def _dissolve_project(self, project_id: str) -> None:
+        project = self._store.get_project(project_id)
+        if project is None:
+            return
+        answer = QMessageBox.question(
+            self,
+            "Расформировать группу",
+            f"Расформировать группу «{project.get('name')}»?\n"
+            "Чаты останутся, но без группы.",
+        )
+        if answer != QMessageBox.StandardButton.Yes:
+            return
+        self._store.delete_project(project_id, delete_sessions=False)
+        self.refresh()
+
+    def _delete_project(self, project_id: str) -> None:
+        project = self._store.get_project(project_id)
+        if project is None:
+            return
+        sessions = self._store.list_sessions(project_id=project_id)
+        answer = QMessageBox.question(
+            self,
+            "Удалить группу",
+            f"Удалить группу «{project.get('name')}» и все её чаты ({len(sessions)})?\n"
+            "Действие необратимо.",
+        )
+        if answer != QMessageBox.StandardButton.Yes:
+            return
+        active = self._active_session_id
+        deleted = {session.id for session in sessions}
+        self._store.delete_project(project_id, delete_sessions=True)
+        self.refresh()
+        if active and active in deleted:
+            self._active_session_id = None
+            self.session_deleted.emit(active)
 
     def _delete_session(self, session_id: str) -> None:
         answer = QMessageBox.question(

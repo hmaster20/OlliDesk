@@ -234,6 +234,9 @@ class ChatPanel(QWidget, BackendsMixin, ResearchMixin, OllamaModelsMixin):
         self.project_root = project_root
 
         self._session_id: str | None = None
+        # Логическая группа, к которой привязать сессию при первом сообщении
+        # (12.4: «Новый чат в группе»).
+        self._pending_project_id: str | None = None
         self._messages: list[ChatMessage] = []
         self._current_assistant_parts: list[MessagePart] = []
         self._current_assistant_text: str = ""
@@ -1540,6 +1543,7 @@ class ChatPanel(QWidget, BackendsMixin, ResearchMixin, OllamaModelsMixin):
         self._pending_final_answer = ""
         self._research_mode_active = False
         self._research_cancelled = False
+        self._pending_project_id = None
         if not keep_session:
             self._session_id = None
         self._active_tool_card = None
@@ -1557,20 +1561,24 @@ class ChatPanel(QWidget, BackendsMixin, ResearchMixin, OllamaModelsMixin):
     def _create_session(self):
         if not self._session_id:
             project_path = self.project_root if self.project_root else "global"
-            project_id = None
-            try:
-                project_id = (
-                    self.session_store.ensure_project_for_path(project_path)
-                    if project_path != "global"
-                    else None
-                )
-            except Exception:
-                logger.debug("Не удалось привязать сессию к логическому проекту", exc_info=True)
+            # 12.4: «Новый чат в группе» задаёт группу заранее; иначе —
+            # обычная привязка к каталогу.
+            project_id = self._pending_project_id
+            if project_id is None:
+                try:
+                    project_id = (
+                        self.session_store.ensure_project_for_path(project_path)
+                        if project_path != "global"
+                        else None
+                    )
+                except Exception:
+                    logger.debug("Не удалось привязать сессию к логическому проекту", exc_info=True)
             self._session_id = self.session_store.create_session(
                 project_path,
-                last_mode=self._mode_name(),
+                last_mode=self._current_mode().value,
                 project_id=project_id,
             )
+            self._pending_project_id = None
             if self._session_id:
                 self.session_created.emit(self._session_id)
 
@@ -3431,6 +3439,14 @@ class ChatPanel(QWidget, BackendsMixin, ResearchMixin, OllamaModelsMixin):
 
     def set_session_id(self, session_id: str):
         self._session_id = session_id
+
+    def set_pending_project_id(self, project_id: str | None) -> None:
+        """Привязывает будущую сессию к логической группе (12.4).
+
+        Действует до первого сообщения: `_create_session` использует id,
+        а затем сбрасывает его в `None`.
+        """
+        self._pending_project_id = project_id
 
     def load_history(self, messages: list[ChatMessage]):
         """Загрузка истории с одним проходом сворачивания в конце.

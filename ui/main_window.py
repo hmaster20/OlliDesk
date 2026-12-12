@@ -253,6 +253,7 @@ class MainWindow(QMainWindow):
         sidebar = SessionsSidebar(self.session_store)
         sidebar.session_chosen.connect(self._load_session_by_id)
         sidebar.new_chat_requested.connect(self._new_chat)
+        sidebar.new_chat_in_project_requested.connect(self._new_chat_in_project)
         sidebar.session_deleted.connect(self._on_sidebar_session_deleted)
         return sidebar
 
@@ -2026,6 +2027,38 @@ class MainWindow(QMainWindow):
             self.sessions_sidebar.set_active(None)
         self._switch_to_chat()
         self.status_bar.showMessage("Новый чат", 2000)
+
+    @Slot(str)
+    def _new_chat_in_project(self, project_id: str) -> None:
+        """Новый чат внутри логической группы (12.4).
+
+        Если у группы есть каталог — переключает его; группа без каталога
+        закрывает текущий каталог. Сессия создаётся при первом сообщении
+        и привязывается к группе через `set_pending_project_id`.
+        """
+        project = self.session_store.get_project(project_id)
+        if project is None:
+            return
+        target = str(project.get("path") or "").strip()
+        if target:
+            path = Path(target)
+            if path.exists():
+                if self.project_path != path:
+                    self._do_open_project(path)
+            else:
+                QMessageBox.warning(
+                    self,
+                    "Каталог недоступен",
+                    f"Каталог группы не найден:\n{target}",
+                )
+                if self.project_path is not None:
+                    self._close_project()
+        elif self.project_path is not None:
+            self._close_project()
+        self._new_chat()
+        if self.chat_panel is not None:
+            self.chat_panel.set_pending_project_id(project_id)
+        self.status_bar.showMessage("Новый чат в группе", 2000)
 
     @Slot(str)
     def _on_sidebar_session_deleted(self, session_id: str) -> None:

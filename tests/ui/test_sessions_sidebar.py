@@ -5,7 +5,7 @@ from __future__ import annotations
 from pathlib import Path
 
 import pytest
-from PySide6.QtCore import Qt
+from PySide6.QtCore import QPoint, Qt
 from PySide6.QtWidgets import QApplication, QMessageBox
 
 from agents.ollama_client import ChatMessage
@@ -13,6 +13,7 @@ from state.session_store import SessionStore
 from ui.widgets.sessions_sidebar import SessionsSidebar
 
 _ROLE_SESSION = Qt.ItemDataRole.UserRole
+_ROLE_PROJECT = Qt.ItemDataRole.UserRole + 1
 
 
 @pytest.fixture(scope="module")
@@ -39,6 +40,42 @@ def _titles(sidebar: SessionsSidebar) -> list[str]:
         for j in range(top.childCount()):
             titles.append(top.child(j).text(0))
     return titles
+
+
+def _project_item(sidebar: SessionsSidebar, project_id: str):
+    for i in range(sidebar.tree.topLevelItemCount()):
+        top = sidebar.tree.topLevelItem(i)
+        if top.data(0, _ROLE_PROJECT) == project_id:
+            return top
+    return None
+
+
+class _FakeMenu:
+    """Подмена QMenu: запоминает пункты и колбэки без показа меню."""
+
+    last: _FakeMenu | None = None
+
+    def __init__(self, _parent=None) -> None:
+        self.items: list[tuple[str, object]] = []
+        _FakeMenu.last = self
+
+    def addAction(self, text: str, callback=None) -> None:  # noqa: N802 — API QMenu
+        self.items.append((text, callback))
+
+    def addSeparator(self) -> None:  # noqa: N802 — API QMenu
+        self.items.append(("", None))
+
+    def exec(self, *_args) -> None:
+        return None
+
+    def texts(self) -> list[str]:
+        return [text for text, _ in self.items if text]
+
+    def callback(self, text: str):
+        for label, callback in self.items:
+            if label == text:
+                return callback
+        raise AssertionError(f"Нет пункта {text!r}")
 
 
 class TestSessionsSidebar:
@@ -102,3 +139,113 @@ class TestSessionsSidebar:
         sidebar._clear_history(session_id)  # noqa: SLF001
         assert store.get_session(session_id) is not None
         assert store.get_history(session_id) == []
+
+
+class TestGroupContextMenu:
+    """12.4: правый клик по группе — управление группой, а не сессией."""
+
+    def test_project_menu_actions(self, sidebar, store, monkeypatch) -> None:
+        pid = store.create_project("Группа")
+        monkeypatch.setattr("ui.widgets.sessions_sidebar.QMenu", _FakeMenu)
+        sidebar._group_menu(pid, QPoint(0, 0))  # noqa: SLF001
+        menu = _FakeMenu.last
+        assert menu is not None
+        texts = menu.texts()
+        assert "Новый чат в группе" in texts
+        assert "Переименовать группу…" in texts
+        assert "Закрепить" in texts
+        assert "Расформировать группу (чаты останутся)" in texts
+        assert "Удалить группу и чаты…" in texts
+
+    def test_pinned_group_menu_offers_unpin(self, sidebar, store, monkeypatch) -> None:
+        pid = store.create_project("Группа")
+        store.set_project_pinned(pid, True)
+        monkeypatch.setattr("ui.widgets.sessions_sidebar.QMenu", _FakeMenu)
+        sidebar._group_menu(pid, QPoint(0, 0))  # noqa: SLF001
+        assert _FakeMenu.last is not None
+        assert "Открепить" in _FakeMenu.last.texts()
+
+    def test_chats_pseudo_group_offers_new_chat(self, sidebar, monkeypatch) -> None:
+        monkeypatch.setattr("ui.widgets.sessions_sidebar.QMenu", _FakeMenu)
+        received: list[bool] = []
+        sidebar.new_chat_requested.connect(lambda: received.append(True))
+        sidebar._group_menu("", QPoint(0, 0))  # noqa: SLF001
+        menu = _FakeMenu.last
+        assert menu is not None
+        assert menu.texts() == ["Новый чат"]
+        menu.callback("Новый чат")()
+        assert received == [True]
+
+    def test_new_chat_in_project_signal(self, sidebar, store, monkeypatch) -> None:
+        pid = store.create_project("Группа")
+        monkeypatch.setattr("ui.widgets.sessions_sidebar.QMenu", _FakeMenu)
+        received: list[str] = []
+        sidebar.new_chat_in_project_requested.connect(received.append)
+        sidebar._group_menu(pid, QPoint(0, 0))  # noqa: SLF001
+        assert _FakeMenu.last is not None
+        _FakeMenu.last.callback("Новый чат в группе")()
+        assert received == [pid]
+
+    def test_pinned_group_marked_and_sorted_first(self, sidebar, store) -> None:
+        store.create_project("Первая")
+        second = store.create_project("Вторая")
+        store.set_project_pinned(second, True)
+        sidebar.refresh()
+        project_ids = [
+            sidebar.tree.topLevelItem(i).data(0, _ROLE_PROJECT)
+            for i in range(sidebar.tree.topLevelItemCount())
+        ]
+        assert [pid for pid in project_ids if pid][0] == second
+        item = _project_item(sidebar, second)
+        assert item is not None
+        assert "📌" in item.text(0)
+
+    def test_rename_project(self, sidebar, store, monkeypatch) -> None:
+        pid = store.create_project("Старое")
+        monkeypatch.setattr(
+            "ui.widgets.sessions_sidebar.QInputDialog.getText",
+            lambda *a, **k: ("Новое", True),
+        )
+        sidebar._rename_project(pid)  # noqa: SLF001
+        project = store.get_project(pid)
+        assert project is not None
+        assert project["name"] == "Новое"
+
+    def test_dissolve_keeps_chats(self, sidebar, store, monkeypatch) -> None:
+        pid = store.create_project("Группа")
+        sid = store.create_session("global", title="Чат", project_id=pid)
+        monkeypatch.setattr(
+            "ui.widgets.sessions_sidebar.QMessageBox.question",
+            lambda *a, **k: QMessageBox.StandardButton.Yes,
+        )
+        sidebar._dissolve_project(pid)  # noqa: SLF001
+        assert store.get_project(pid) is None
+        session = store.get_session(sid)
+        assert session is not None
+        assert session.project_id is None
+
+    def test_delete_project_removes_chats_and_notifies(self, sidebar, store, monkeypatch) -> None:
+        pid = store.create_project("Группа")
+        sid = store.create_session("global", title="Чат", project_id=pid)
+        store.save_message(sid, ChatMessage(role="user", content="привет"))
+        sidebar.refresh()
+        sidebar.set_active(sid)
+        deleted: list[str] = []
+        sidebar.session_deleted.connect(deleted.append)
+        monkeypatch.setattr(
+            "ui.widgets.sessions_sidebar.QMessageBox.question",
+            lambda *a, **k: QMessageBox.StandardButton.Yes,
+        )
+        sidebar._delete_project(pid)  # noqa: SLF001
+        assert store.get_session(sid) is None
+        assert deleted == [sid]
+
+    def test_delete_project_cancelled_keeps_group(self, sidebar, store, monkeypatch) -> None:
+        pid = store.create_project("Группа")
+        monkeypatch.setattr(
+            "ui.widgets.sessions_sidebar.QMessageBox.question",
+            lambda *a, **k: QMessageBox.StandardButton.No,
+        )
+        sidebar._delete_project(pid)  # noqa: SLF001
+        assert store.get_project(pid) is not None
+

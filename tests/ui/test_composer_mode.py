@@ -75,3 +75,23 @@ class TestComposerMode:
         assert panel.current_role_id == "python_dev"
         panel.set_mode_by_name("agent")
         assert panel.current_role_id == "python_dev"
+
+
+class TestPendingProject:
+    """12.4: «Новый чат в группе» — сессия создаётся в выбранной группе."""
+
+    def test_create_session_uses_pending_project(self, panel) -> None:
+        pid = panel.session_store.create_project("Группа")
+        panel.set_pending_project_id(pid)
+        panel._create_session()  # noqa: SLF001
+        assert panel._session_id  # noqa: SLF001
+        session = panel.session_store.get_session(panel._session_id)  # noqa: SLF001
+        assert session is not None
+        assert session.project_id == pid
+        assert panel._pending_project_id is None  # noqa: SLF001
+
+    def test_clear_chat_resets_pending_project(self, panel) -> None:
+        panel.set_pending_project_id("proj_test")
+        panel._clear_chat(keep_session=False)  # noqa: SLF001
+        assert panel._pending_project_id is None  # noqa: SLF001
+

@@ -261,7 +261,7 @@ class SessionStore:
             cursor = conn.execute(
                 "SELECT role, content, parts_json, tool_call_id, name "
                 "FROM messages WHERE session_id = ? "
-                "ORDER BY created_at DESC LIMIT ?",
+                "ORDER BY created_at DESC, id DESC LIMIT ?",
                 (session_id, limit),
             )
             rows = cursor.fetchall()
@@ -510,6 +510,46 @@ class SessionStore:
         with sqlite3.connect(self.db_path) as conn:
             conn.execute("UPDATE projects SET name = ? WHERE id = ?", ((name or "").strip(), project_id))
             conn.commit()
+
+    def set_project_pinned(self, project_id: str, pinned: bool) -> None:
+        """Закрепляет/открепляет группу чатов (влияет на порядок в сайдбаре)."""
+        with sqlite3.connect(self.db_path) as conn:
+            conn.execute(
+                "UPDATE projects SET pinned = ? WHERE id = ?",
+                (1 if pinned else 0, project_id),
+            )
+            conn.commit()
+
+    def delete_project(self, project_id: str, *, delete_sessions: bool = False) -> int:
+        """Удаляет логическую группу чатов.
+
+        Args:
+            project_id: id группы.
+            delete_sessions: ``True`` — удалить и чаты группы; ``False`` —
+                оставить чаты, сняв привязку (``project_id=NULL``). Поле
+                ``project_path`` (путь каталога) не меняется.
+
+        Returns:
+            int: сколько сессий удалено (или отвязано от группы).
+        """
+        with sqlite3.connect(self.db_path) as conn:
+            rows = conn.execute(
+                "SELECT id FROM sessions WHERE project_id = ?",
+                (project_id,),
+            ).fetchall()
+            ids = [str(row[0]) for row in rows]
+            if delete_sessions:
+                for session_id in ids:
+                    conn.execute("DELETE FROM messages WHERE session_id = ?", (session_id,))
+                conn.execute("DELETE FROM sessions WHERE project_id = ?", (project_id,))
+            else:
+                conn.execute(
+                    "UPDATE sessions SET project_id = NULL WHERE project_id = ?",
+                    (project_id,),
+                )
+            conn.execute("DELETE FROM projects WHERE id = ?", (project_id,))
+            conn.commit()
+        return len(ids)
 
     def set_session_project(self, session_id: str, project_id: str | None) -> None:
         """Перемещает сессию между логическими проектами.
