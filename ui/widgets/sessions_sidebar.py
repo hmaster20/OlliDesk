@@ -73,6 +73,12 @@ class SessionsSidebar(QWidget):
         self.new_chat_btn.setFixedWidth(28)
         self.new_chat_btn.clicked.connect(self.new_chat_requested.emit)
         header.addWidget(self.new_chat_btn)
+
+        self.new_project_btn = QPushButton("📁＋")
+        self.new_project_btn.setToolTip("Новый проект (группа)…")
+        self.new_project_btn.setFixedWidth(36)
+        self.new_project_btn.clicked.connect(self._create_project)
+        header.addWidget(self.new_project_btn)
         layout.addLayout(header)
 
         self.search_edit = QLineEdit()
@@ -103,6 +109,19 @@ class SessionsSidebar(QWidget):
         """Подсвечивает активную сессию."""
         self._active_session_id = session_id or None
         self._apply_active_highlight()
+
+    def _create_project(self) -> None:
+        """12.4: «Новый проект (группа)…» — без привязки к каталогу."""
+        name, ok = QInputDialog.getText(self, "Новый проект", "Название группы чатов:")
+        if not ok or not name.strip():
+            return
+        try:
+            self._store.create_project(name.strip())
+        except Exception:
+            logger.exception("Не удалось создать проект (группу)")
+            QMessageBox.critical(self, "Ошибка", "Не удалось создать проект.")
+            return
+        self.refresh()
 
     @Slot(str)
     def _on_search_changed(self, text: str) -> None:
