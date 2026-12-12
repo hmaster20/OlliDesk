@@ -9,8 +9,6 @@ from loguru import logger
 from PySide6.QtCore import Qt, QtMsgType, qInstallMessageHandler
 from PySide6.QtWidgets import QApplication
 
-from core.app import main
-
 # Отключаем телеметрию ChromaDB (posthog)
 os.environ.update(
     {
@@ -86,6 +84,15 @@ def global_exception_handler(exc_type, exc_value, exc_tb):
 sys.excepthook = global_exception_handler
 
 if __name__ == "__main__":
+    # [2.3] Процесс-воркер индексации: повторный запуск exe (frozen) или
+    # `python main.py --index-worker`. Не инициализирует GUI.
+    if "--index-worker" in sys.argv:
+        from ui.indexing_worker import main as index_worker_main
+
+        sys.exit(index_worker_main())
+
+    from core.app import main
+
     try:
         QApplication.setAttribute(Qt.ApplicationAttribute.AA_ShareOpenGLContexts)
         sys.exit(main())

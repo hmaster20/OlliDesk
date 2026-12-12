@@ -1,9 +1,18 @@
-"""Контроллер фоновой индексации проекта (план 2.4).
+"""Контроллер фоновой индексации проекта (план 2.3/2.4).
 
 Содержит:
-  * `IndexingThread` — QThread с инкрементальным сканом и векторизацией;
+  * `IndexingThread` — QThread, который ведёт kill-safe процесс-воркер
+    (`ui/indexing_worker.py`) и пишет готовые чанки в `VectorStore`;
   * `ProjectState` — чтение/запись `<project>/.ollidesk/project_state.json`;
   * `IndexingController` — QObject, управляющий потоком.
+
+Гибридная схема (2.3): долгий скан/чтение/чанкинг выполняет отдельный
+процесс — его можно убить без «залипания» GUI. Эмбеддинги и запись в
+ChromaDB остаются в основном процессе: один писатель, одна embed-модель,
+никаких блокировок между процессами. `IndexingThread` читает JSON Lines
+из временного файла воркера и применяет чанки к `VectorStore`. Файловый
+транспорт (а не stdout) страхует frozen-сборку с GUI-подсистемой: у неё
+стандартный вывод может отсутствовать.
 
 Не зависит от виджетов: прогресс/статус транслируются через сигналы.
 `MainWindow` создаёт `IndexingController`, подключает его сигналы к своим
@@ -15,12 +24,12 @@
     (загружает `previous_state` из `ProjectState.load`);
   * `start()` — запустить поток (no-op, если уже бежит);
   * `reindex()` — сбросить state и запустить;
-  * `stop()` — graceful stop для `closeEvent`.
+  * `stop()` — отменить воркер и дождаться потока (для `closeEvent`).
 
 Потокобезопасность: `_on_thread_finished` больше НЕ сканирует проект повторно
 через `new_event_loop().run_until_complete()` на GUI-потоке (раньше это фризило
-UI на сотнях файлов × sha256). `IndexingThread` сам собирает актуальное
-состояние и эмитит его через `state_ready` — сохранение в JSON дешёвое.
+UI на сотнях файлов × sha256). Состояние приходит из воркера через
+`state_ready` — сохранение в JSON дешёвое.
 """
 
 from __future__ import annotations
@@ -28,28 +37,53 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import json
+import shutil
+import sys
+import tempfile
+import threading
 import time
 from pathlib import Path
 
 from loguru import logger
-from PySide6.QtCore import QObject, QThread, Signal, Slot
+from PySide6.QtCore import QObject, QProcess, QThread, Signal, Slot
 
 from core.event_bus import emit_event
 from core.events import EventKind
-from fs.indexer import FileIndexer, FileMetadata
+from fs.indexer import FileIndexer, FileMetadata, TextChunk
 from fs.vector_store import VectorStore
+from ui.indexing_worker import decode_state, encode_state, index_config_payload
+
+APP_ROOT = Path(__file__).resolve().parent.parent
+
+_WORKER_START_TIMEOUT_MS = 20_000
+_WORKER_POLL_MS = 200
+_WORKER_KILL_TIMEOUT_MS = 2_000
+_LOG_TAIL_CHARS = 4_000
+_PROCESS_NOT_RUNNING = QProcess.ProcessState.NotRunning
+
+
+def worker_command(input_path: Path, output_path: Path) -> tuple[str, list[str]]:
+    """Возвращает (program, args) для запуска воркера индексации.
+
+    В source-режиме — `python -m ui.indexing_worker`, в frozen-сборке —
+    повторный запуск exe с флагом `--index-worker` (обрабатывается в
+    `main.py` до инициализации GUI). Пути к входному и выходному файлам
+    протокола передаются аргументами: stdout у frozen-GUI может отсутствовать.
+    """
+    protocol = ["--input", str(input_path), "--output", str(output_path)]
+    if getattr(sys, "frozen", False):
+        return sys.executable, ["--index-worker", *protocol]
+    return sys.executable, ["-m", "ui.indexing_worker", *protocol]
 
 
 class IndexingThread(QThread):
-    """Поток для индексации проекта."""
+    """Поток индексации: процесс-воркер + запись чанков в `VectorStore`."""
 
     progress_updated = Signal(int, int)  # current, total
     indexing_finished = Signal()
     indexing_summary = Signal(list, list)  # added_paths, deleted_paths
     indexing_error = Signal(str)
-    # NEW: актуальное состояние {rel_path: FileMetadata} для ProjectState.save.
-    # Раньше контроллер после finish повторно вызывал scan_project — лишний
-    # sha256-скан всех файлов на GUI-потоке.
+    # Актуальное состояние {rel_path: FileMetadata} для ProjectState.save.
     state_ready = Signal(object)
 
     def __init__(
@@ -70,109 +104,217 @@ class IndexingThread(QThread):
         # потока прошлого проекта (прямые слоты нужны для queued-доставки
         # в GUI-поток — lambda исполнилась бы в worker'е).
         self.generation = generation
+        # Отмена — потокобезопасный флаг: `request_cancel()` вызывается из
+        # GUI-потока, а `QProcess` живёт в этом потоке.
+        self._cancel = threading.Event()
+        # Позиция чтения файла протокола (JSON Lines дописывается воркером).
+        self._output_pos = 0
 
-    def run(self):
+    # ------------------------------------------------------------------
+    # Отмена
+    # ------------------------------------------------------------------
+
+    def request_cancel(self) -> None:
+        """Просит поток убить воркер; вызывается из GUI-потока."""
+        self._cancel.set()
+
+    # ------------------------------------------------------------------
+    # Основной цикл
+    # ------------------------------------------------------------------
+
+    def run(self) -> None:
         """Запускает индексацию."""
         asyncio.run(self._run_indexing())
 
-    async def _run_indexing(self):
-        """Выполняет индексацию проекта (2.5: эмитит ``index.*`` в EventBus)."""
+    async def _run_indexing(self) -> None:
+        """Ведёт процесс-воркер и применяет чанки (2.5: эмитит ``index.*``)."""
         started_at = time.perf_counter()
+        config = index_config_payload(getattr(self.indexer, "config", None))
+        payload = {
+            "project_path": str(self.project_path),
+            "previous_state": encode_state(self.previous_state),
+            "config": config,
+        }
 
-        def _emit_progress(current: int, total_: int) -> None:
-            """Дублирует Qt-сигнал и событие шины (2.5)."""
-            self.progress_updated.emit(current, total_)
-            emit_event(
-                EventKind.INDEX_PROGRESS.value,
-                {"current": current, "total": total_},
-            )
+        work_dir = Path(tempfile.mkdtemp(prefix="ollidesk-index-"))
+        input_path = work_dir / "input.json"
+        output_path = work_dir / "output.jsonl"
+        log_path = work_dir / "worker.log"
+        input_path.write_text(json.dumps(payload, ensure_ascii=False), encoding="utf-8")
 
+        process = QProcess()
+        program, args = worker_command(input_path, output_path)
+        process.setProgram(program)
+        process.setArguments(args)
+        process.setWorkingDirectory(str(APP_ROOT))
+        process.setStandardErrorFile(str(log_path))
+        process.start()
+        state = _WorkerStreamState()
+        buffer = ""
+        log_tail = ""
         try:
-            # Инкрементальный скан
-            new_or_modified, deleted = await self.indexer.incremental_scan(
-                self.project_path, self.previous_state
+            if not process.waitForStarted(_WORKER_START_TIMEOUT_MS):
+                self.indexing_error.emit("Не удалось запустить процесс индексации")
+                return
+
+            # Ждём процесс порциями и параллельно читаем дописываемый файл
+            # протокола. `waitForFinished` (а не `waitForReadyRead`) не зависит
+            # от пайпов и работает при GUI-подсистеме frozen-сборки.
+            while True:
+                if self._cancel.is_set():
+                    self._kill(process)
+                    return
+                finished = process.waitForFinished(_WORKER_POLL_MS)
+                buffer = await self._consume_lines(buffer + self._read_output(output_path), state)
+                if finished or process.state() == _PROCESS_NOT_RUNNING:
+                    break
+
+            # Добираем строки, дописанные после последнего опроса.
+            buffer = await self._consume_lines(buffer + self._read_output(output_path), state)
+            if buffer.strip():
+                await self._handle_message(buffer.strip(), state)
+        except Exception as e:  # noqa: BLE001 — ошибка уходит сигналом
+            logger.exception("Индексация: ошибка обработки процесса-воркера")
+            self.indexing_error.emit(str(e))
+            return
+        finally:
+            if process.state() != _PROCESS_NOT_RUNNING:
+                self._kill(process)
+            # Хвост лога читаем до удаления каталога — он нужен в сообщении
+            # об ошибке ниже.
+            log_tail = self._read_log_tail(log_path)
+            with contextlib.suppress(Exception):
+                shutil.rmtree(work_dir, ignore_errors=False)
+
+        if self._cancel.is_set():
+            return
+
+        if state.final_state is None:
+            code = process.exitCode()
+            message = f"Процесс индексации завершился без результата (код {code})"
+            if log_tail:
+                message = f"{message}: {log_tail}"
+            self.indexing_error.emit(message)
+            return
+
+        if state.total == 0 and not state.deleted:
+            logger.info(
+                "Индексация не требуется: изменений нет, "
+                f"состояние проекта актуально ({len(self.previous_state)} файлов)"
             )
 
-            total = len(new_or_modified)
-            paths = [m.path for m in new_or_modified]
+        self.state_ready.emit(state.final_state)
+        self.indexing_summary.emit(state.paths, list(state.deleted))
+        emit_event(
+            EventKind.INDEX_FINISHED.value,
+            {
+                "indexed": len(state.paths),
+                "deleted": len(state.deleted),
+                "duration_ms": round((time.perf_counter() - started_at) * 1000, 2),
+            },
+        )
+        self.indexing_finished.emit()
 
+    # ------------------------------------------------------------------
+    # Протокол воркера
+    # ------------------------------------------------------------------
+
+    async def _consume_lines(self, buffer: str, state: _WorkerStreamState) -> str:
+        """Разбирает завершённые строки буфера; возвращает хвост."""
+        while "\n" in buffer:
+            line, buffer = buffer.split("\n", 1)
+            line = line.strip()
+            if line:
+                await self._handle_message(line, state)
+        return buffer
+
+    async def _handle_message(self, line: str, state: _WorkerStreamState) -> None:
+        """Обрабатывает одно JSON-сообщение протокола."""
+        try:
+            message = json.loads(line)
+        except json.JSONDecodeError:
+            logger.debug(f"Индексация: пропускаю не-JSON строку воркера: {line[:200]}")
+            return
+
+        kind = message.get("type")
+        if kind == "plan":
+            state.total = int(message.get("total", 0))
+            state.deleted = [str(path) for path in message.get("deleted", [])]
             emit_event(
                 EventKind.INDEX_STARTED.value,
                 {
                     "project_root": str(self.project_path),
-                    "total_files": total,
+                    "total_files": state.total,
                 },
             )
+            self._emit_progress(0, state.total)
+            if state.deleted:
+                await self.vector_store.delete_by_file(state.deleted)
+        elif kind == "file":
+            path = str(message.get("path", ""))
+            state.total = int(message.get("total", state.total))
+            raw_chunks = message.get("chunks") or []
+            chunks = [TextChunk.model_validate(chunk) for chunk in raw_chunks]
+            # Переиндексация изменённого файла: старые чанки удаляются всегда,
+            # в том числе если файл стал пустым/нечитаемым — иначе в выдаче
+            # остаётся устаревший текст.
+            if path in self.previous_state:
+                await self.vector_store.delete_by_file([path])
+            if chunks:
+                await self.vector_store.add_chunks(chunks)
+            state.paths.append(path)
+            self._emit_progress(int(message.get("index", 0)), state.total)
+        elif kind == "done":
+            state.final_state = decode_state(message.get("state") or {}, self.project_path)
+        elif kind == "error":
+            raise RuntimeError(str(message.get("message") or "Ошибка процесса индексации"))
 
-            # Если изменений нет и удалять нечего — не дёргаем прогресс
-            # (эмитим (0, 0), панель поймёт и не покажет прогресс-бар).
-            if total == 0 and not deleted:
-                logger.info(
-                    "Индексация не требуется: изменений нет, "
-                    f"состояние проекта актуально ({len(self.previous_state)} файлов)"
-                )
-                # Состояние не менялось — отдаём previous_state как есть.
-                self.state_ready.emit(dict(self.previous_state))
-                self.indexing_summary.emit([], [])
-                emit_event(
-                    EventKind.INDEX_FINISHED.value,
-                    {
-                        "indexed": 0,
-                        "deleted": 0,
-                        "duration_ms": round((time.perf_counter() - started_at) * 1000, 2),
-                    },
-                )
-                self.indexing_finished.emit()
-                return
+    def _emit_progress(self, current: int, total: int) -> None:
+        """Дублирует Qt-сигнал и событие шины (2.5)."""
+        self.progress_updated.emit(current, total)
+        emit_event(
+            EventKind.INDEX_PROGRESS.value,
+            {"current": current, "total": total},
+        )
 
-            _emit_progress(0, total)
+    def _read_output(self, path: Path) -> str:
+        """Читает дописанную часть файла протокола (UTF-8, построчно)."""
+        if not path.exists():
+            return ""
+        try:
+            with path.open("r", encoding="utf-8", errors="replace", newline="") as stream:
+                stream.seek(self._output_pos)
+                text = stream.read()
+                self._output_pos = stream.tell()
+            return text
+        except OSError as e:
+            logger.debug(f"Индексация: не удалось прочитать файл протокола: {e}")
+            return ""
 
-            # Удаляем чанки удаленных файлов
-            if deleted:
-                await self.vector_store.delete_by_file(deleted)
+    @staticmethod
+    def _read_log_tail(path: Path) -> str:
+        """Возвращает хвост лога воркера для сообщения об ошибке."""
+        try:
+            return path.read_text(encoding="utf-8", errors="replace")[-_LOG_TAIL_CHARS:].strip()
+        except OSError:
+            return ""
 
-            # Обрабатываем новые и измененные файлы
-            for i, file_meta in enumerate(new_or_modified):
-                # [9.4] Единая точка чтения: текст или извлечённый из документа.
-                content = self.indexer.read_file_content(file_meta.absolute_path)
-                if not content:
-                    # Документ не распознан / пустой — пропускаем без падения.
-                    _emit_progress(i + 1, total)
-                    continue
-                chunks = self.indexer.chunk_file(content, file_meta.path, file_meta.mtime)
+    @staticmethod
+    def _kill(process: QProcess) -> None:
+        """Убивает процесс-воркер (kill-safe отмена)."""
+        with contextlib.suppress(Exception):
+            process.kill()
+            process.waitForFinished(_WORKER_KILL_TIMEOUT_MS)
 
-                # Удаляем старые чанки файла (если он был изменен)
-                if file_meta.path in self.previous_state:
-                    await self.vector_store.delete_by_file([file_meta.path])
 
-                # Добавляем новые чанки
-                if chunks:
-                    await self.vector_store.add_chunks(chunks)
+class _WorkerStreamState:
+    """Изменяемое состояние разбора протокола воркера."""
 
-                _emit_progress(i + 1, total)
-
-            # Актуальное состояние БЕЗ повторного sha256-скана всех файлов:
-            # берём previous_state, вычитаем удалённые, добавляем изменённые.
-            # Эквивалентно scan_project(path), но без I/O по всему проекту.
-            new_state = dict(self.previous_state)
-            for p in deleted:
-                new_state.pop(p, None)
-            for m in new_or_modified:
-                new_state[m.path] = m
-
-            self.state_ready.emit(new_state)
-            self.indexing_summary.emit(paths, list(deleted))
-            emit_event(
-                EventKind.INDEX_FINISHED.value,
-                {
-                    "indexed": len(new_or_modified),
-                    "deleted": len(deleted),
-                    "duration_ms": round((time.perf_counter() - started_at) * 1000, 2),
-                },
-            )
-            self.indexing_finished.emit()
-        except Exception as e:
-            self.indexing_error.emit(str(e))
+    def __init__(self) -> None:
+        self.total = 0
+        self.deleted: list[str] = []
+        self.paths: list[str] = []
+        self.final_state: dict[str, FileMetadata] | None = None
 
 
 class ProjectState:
@@ -373,29 +515,28 @@ class IndexingController(QObject):
         self.start()
 
     def stop(self) -> None:
-        """Graceful stop потока (для `MainWindow.closeEvent`)."""
+        """Отменяет воркер и ждёт завершения потока (`closeEvent`)."""
         current = self._indexing_thread
         if current is not None and current.isRunning():
-            current.quit()
-            current.wait(2000)
+            current.request_cancel()
+            current.wait(2_000)
         for thread in list(self._detached_threads):
             if thread.isRunning():
-                thread.quit()
-                thread.wait(2000)
+                thread.request_cancel()
+                thread.wait(2_000)
 
     # ------------------------------------------------------------------
     # Внутренние слоты
     # ------------------------------------------------------------------
 
     def _detach_thread(self, thread: IndexingThread) -> None:
-        """Отключает сигналы потока и просит его завершиться.
+        """Отключает сигналы потока и убивает его воркер.
 
-        Поток нельзя убить мгновенно: текущий файл доиндексируется, после
-        чего `quit()` завершит цикл событий. Отключение сигналов важно —
-        иначе `finished`/`state_ready` старого проекта придут в слоты
-        нового (см. `_generation`). `IndexingThread.run()` крутит
-        `asyncio.run(...)` без Qt event loop, поэтому `quit()` его не
-        прерывает: ссылку держим до фактического `finished`.
+        Отключение сигналов важно — иначе `finished`/`state_ready` старого
+        проекта придут в слоты нового (см. `_generation`). В отличие от
+        прежней реализации, `request_cancel()` действительно останавливает
+        индексацию: `IndexingThread` убивает процесс-воркер, а GUI не ждёт
+        завершения скана. Ссылку на поток держим до фактического `finished`.
         """
         with contextlib.suppress(RuntimeError):
             thread.progress_updated.disconnect()
@@ -407,10 +548,7 @@ class IndexingController(QObject):
             return
         self._detached_threads.append(thread)
         thread.finished.connect(self._on_detached_finished)
-        # `run()` крутит `asyncio.run(...)` без Qt event loop — `quit()`
-        # не прерывает текущую индексацию, поэтому не блокируем GUI
-        # `wait()`. Ссылку держим до фактического `finished`.
-        thread.quit()
+        thread.request_cancel()
         if thread.isFinished():
             self._on_detached_finished_for(thread)
 
