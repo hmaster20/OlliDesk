@@ -49,7 +49,7 @@ from PySide6.QtCore import QObject, QProcess, QThread, Signal, Slot
 
 from core.event_bus import emit_event
 from core.events import EventKind
-from fs.indexer import FileIndexer, FileMetadata, TextChunk
+from fs.indexer import INDEX_SCHEMA_VERSION, FileIndexer, FileMetadata, TextChunk
 from fs.vector_store import VectorStore
 from ui.indexing_worker import decode_state, encode_state, index_config_payload
 
@@ -334,8 +334,48 @@ class ProjectState:
         return project_path / cls.STATE_DIRNAME / cls.STATE_FILENAME
 
     @classmethod
+    def _read_raw(cls, project_path: Path) -> dict | None:
+        """Читает файл состояния; возвращает `None`, если его нет или он битый."""
+        state_file = cls._state_file(project_path)
+        if not state_file.exists():
+            return None
+        try:
+            raw = json.loads(state_file.read_text(encoding="utf-8"))
+        except (json.JSONDecodeError, OSError) as e:
+            logger.warning(f"Ошибка загрузки состояния проекта: {e}")
+            return None
+        return raw if isinstance(raw, dict) else None
+
+    @staticmethod
+    def _split(raw: dict) -> tuple[int, dict]:
+        """Разбирает формат состояния на (версия схемы, записи файлов).
+
+        Старый плоский формат `{rel_path: meta}` не содержит `schema_version` и
+        трактуется как версия 0 — это гарантирует одноразовую полную
+        переиндексацию после перехода на версионированный формат.
+        """
+        if "schema_version" in raw and isinstance(raw.get("files"), dict):
+            try:
+                return int(raw["schema_version"]), raw["files"]
+            except (TypeError, ValueError):
+                return 0, {}
+        return 0, raw
+
+    @classmethod
+    def stored_schema_version(cls, project_path: Path) -> int | None:
+        """Версия схемы из `project_state.json` или `None`, если файла нет."""
+        raw = cls._read_raw(project_path)
+        if raw is None:
+            return None
+        return cls._split(raw)[0]
+
+    @classmethod
     def load(cls, project_path: Path) -> dict[str, FileMetadata]:
         """Загружает состояние проекта.
+
+        Если версия схемы в файле не совпадает с `INDEX_SCHEMA_VERSION`,
+        возвращает пустое состояние — инкрементальный скан проиндексирует все
+        файлы заново (иначе неизменённые файлы остались бы со старыми чанками).
 
         Args:
             project_path: Корень проекта.
@@ -343,19 +383,23 @@ class ProjectState:
         Returns:
             dict: {relative_path: FileMetadata}
         """
-        state_file = cls._state_file(project_path)
-        if not state_file.exists():
+        raw = cls._read_raw(project_path)
+        if raw is None:
             return {}
-        try:
-            raw = json.loads(state_file.read_text(encoding="utf-8"))
-        except (json.JSONDecodeError, OSError) as e:
-            logger.warning(f"Ошибка загрузки состояния проекта: {e}")
+        version, files_raw = cls._split(raw)
+        if version != INDEX_SCHEMA_VERSION:
+            logger.info(
+                f"Схема индекса изменилась ({version} → {INDEX_SCHEMA_VERSION}), "
+                f"state для {project_path.name} будет перестроен"
+            )
             return {}
 
         result: dict[str, FileMetadata] = {}
-        for path_str, meta_dict in raw.items():
-            abs_path = project_path / meta_dict["path"]
-            meta_dict["absolute_path"] = str(abs_path)
+        for path_str, meta_dict in files_raw.items():
+            if not isinstance(meta_dict, dict):
+                continue
+            meta_dict = dict(meta_dict)
+            meta_dict["absolute_path"] = str(project_path / meta_dict["path"])
             try:
                 result[path_str] = FileMetadata.model_validate(meta_dict)
             except Exception as e:
@@ -384,7 +428,11 @@ class ProjectState:
                 "absolute_path": str(meta.absolute_path),
             }
         state_file.write_text(
-            json.dumps(serializable, ensure_ascii=False, indent=2),
+            json.dumps(
+                {"schema_version": INDEX_SCHEMA_VERSION, "files": serializable},
+                ensure_ascii=False,
+                indent=2,
+            ),
             encoding="utf-8",
         )
         logger.debug(f"Состояние проекта сохранено: {len(files)} файлов")
@@ -469,6 +517,19 @@ class IndexingController(QObject):
         self._project_path = project_path
         self._indexer = indexer
         self._vector_store = vector_store
+        # [11.3] Смена схемы чанкинга делает старые чанки несовместимыми.
+        # При пустом previous_state инкрементальный скан не увидит удалённых
+        # файлов, поэтому чистим хранилище целиком — один проход на переход.
+        stored_version = ProjectState.stored_schema_version(project_path)
+        if stored_version is not None and stored_version != INDEX_SCHEMA_VERSION:
+            logger.info(
+                f"Схема индекса {stored_version} → {INDEX_SCHEMA_VERSION}: "
+                f"полная переиндексация {project_path.name}"
+            )
+            try:
+                asyncio.run(vector_store.clear())
+            except Exception as e:  # noqa: BLE001 — сбой очистки не должен блокировать открытие
+                logger.warning(f"Не удалось очистить VectorStore при смене схемы: {e}")
         self._previous_state = ProjectState.load(project_path)
         self._state_to_save = None
         logger.info(

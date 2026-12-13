@@ -19,6 +19,12 @@ from fs.document_extractors import (
     language_for_document,
 )
 
+# Версия схемы чанкинга. Повышается при изменении логики разбиения файла на
+# чанки (например, переход на AST-чанки, 11.3). `ProjectState` хранит её в
+# `project_state.json`; при несовпадении — принудительная полная переиндексация,
+# иначе неизменённые файлы останутся со старыми чанками (sha256 не изменился).
+INDEX_SCHEMA_VERSION = 1
+
 
 class FileMetadata(BaseModel):
     """Метаданные файла."""

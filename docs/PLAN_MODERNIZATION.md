@@ -987,10 +987,14 @@ capabilities MCP проходят через `effective_policy`, audit log, `Eve
       уже используются per-language пакеты (`tree_sitter_python`, `tree_sitter_c_sharp`, …) —
       второй источник грамматик даст конфликт версий/ABI. Единственная точка загрузки —
       существующий `_grammar_or_none`.
-- [ ] Версия индекса: `chunk_id = md5(file_path:chunk_index)`; при смене схемы чанкинга
+- [x] Версия индекса: `chunk_id = md5(file_path:chunk_index)`; при смене схемы чанкинга
       индексы поедут, а `incremental_scan` сравнивает только sha256 файла — неизменённые
-      файлы останутся со старыми строковыми чанками. Нужен `index_schema_version` в
-      `project_state.json` + принудительная переиндексация при его изменении.
+      файлы останутся со старыми строковыми чанками. `INDEX_SCHEMA_VERSION`
+      (`fs/indexer.py`) пишется в `project_state.json` как `schema_version`; при
+      несовпадении `ProjectState.load` возвращает пустое состояние, а
+      `IndexingController.configure` очищает `VectorStore` — полная переиндексация.
+      Легаси-плоский файл состояния трактуется как версия 0. Тест:
+      `tests/ui/test_index_schema_version.py`.
 - [ ] **Radon & Complexity**: Добавить `radon` для Python. В `ProjectIntel` вычислять
       цикломатическую сложность (CC) для каждой функции. Передавать LLM: "Функция X имеет
       CC=15 (высокая), вероятно содержит баги".

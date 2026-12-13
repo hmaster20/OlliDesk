@@ -447,6 +447,8 @@ profile → session → config → decorator**. `explain_policy` — пошаг�
   `.indexignore` → `.ollidesk/indexignore` (позже совпавшее правило выигрывает). Поддержка
   `index_filenames` (`Vagrantfile`, `Dockerfile`, `Makefile`, `site.yml`, `playbook.yml`, …).
   **9.4**: `read_file_content` для документов (PDF/DOCX/…) через `extract_document`.
+  **11.3**: `INDEX_SCHEMA_VERSION` — версия схемы чанкинга; поднимать при смене логики
+  `chunk_file` (например, AST-чанки), `ProjectState` сохраняет её в `project_state.json`.
 - `fs/vector_store.py` — `VectorStore`: ChromaDB (коллекции `codebase`/`codebase_<hash>`,
   косинус), `add_chunks()`, `search()`, `delete_by_file()`, `clear()`.
   **Раздельные модели по типу файла** (`category_for_language()` — `docs`/`code`).
@@ -542,7 +544,7 @@ MainWindow (QMainWindow, ui/main_window.py) — корень композици�
 | `ui/chat/research_passport.py` | `ChatResearchPassport`: финальный паспорт исследования — выводы агента, KPI, прочитанные файлы, гипотезы, копирование в Markdown |
 | `ui/file_tree_delegate.py` | Git-подсветка в дереве, `git status --porcelain` в `QThreadPool` (`_GitStatusWorker`), `_running`-флаг |
 | `ui/file_tree_controller.py` | `FileTreeController`: `QTreeView` + `GitStatusDelegate` + файловые операции. Сигналы: `file_open_requested`, `file_renamed`, `file_deleted`, `branch_changed`, `file_diff_requested` |
-| `ui/indexing_controller.py` | `IndexingThread` + `ProjectState` + `IndexingController`. **2.3-мин**: `IndexingThread` ведёт kill-safe `QProcess`-воркер (`ui/indexing_worker.py`) и применяет чанки к `VectorStore` (эмбеддинги/ChromaDB — основной процесс). Протокол JSON Lines через временные файлы (`--input`/`--output`), не stdout: frozen-GUI может быть без stdout. Отмена — `request_cancel()` + `QProcess.kill()`. Сигналы: `progress`, `finished`, `error`, `summary`; `state_ready` из воркера |
+| `ui/indexing_controller.py` | `IndexingThread` + `ProjectState` + `IndexingController`. **2.3-мин**: `IndexingThread` ведёт kill-safe `QProcess`-воркер (`ui/indexing_worker.py`) и применяет чанки к `VectorStore` (эмбеддинги/ChromaDB — основной процесс). Протокол JSON Lines через временные файлы (`--input`/`--output`), не stdout: frozen-GUI может быть без stdout. Отмена — `request_cancel()` + `QProcess.kill()`. Сигналы: `progress`, `finished`, `error`, `summary`; `state_ready` из воркера. **11.3**: `ProjectState` хранит `schema_version` (`INDEX_SCHEMA_VERSION`); при несовпадении `load` отдаёт пустое состояние, а `configure` очищает `VectorStore` (`asyncio.run(clear())`) — полная переиндексация |
 | `ui/indexing_worker.py` | **2.3-мин** Процесс-воркер индексации: `run_worker(stdin, stdout)`, `main(argv)` (`--input/--output`), `index_config_payload`, `encode_state`/`decode_state`. Выполняет скан/чтение/извлечение/чанкинг; сообщения `plan` → `file` → `done`/`error`. Запуск: `python -m ui.indexing_worker` (source) или `OlliDesk --index-worker` (frozen, ветка в `main.py`) |
 | `ui/menus.py` | `AppMenuBar` — меню + Recent Projects + тумблеры + профили; `set_config()`, `set_recent_projects()`, `_refresh_profiles_menu()`. Новые пункты: `export_chat_requested`, `profile_selected`, `profile_editor_requested`, `benchmark_requested`, `command_palette_requested`, `permissions_requested`, `memory_requested` |
 | `ui/command_registry.py` | `CommandRegistry`, `PaletteCommand` |
@@ -907,15 +909,14 @@ uv run pytest --cov=agents --cov=core --cov=fs --cov=state --cov=tools --cov=ui 
   `test_permissions_dashboard.py` (9.10), `test_pipeline_selectors.py` (9.3.2),
   `test_hf_dialog.py` (9.3.1), `test_no_autoload.py` (12.2),
   `test_agent_thread_cancel.py` (2.3), `test_download_threads.py` (2.3),
-  `test_indexing_generation.py` (2.3), `test_task_manager.py` (2.3),
+  `test_indexing_generation.py` (2.3), `test_indexing_process.py` (2.3-мин),
+  `test_index_schema_version.py` (11.3), `test_task_manager.py` (2.3),
   `test_intent_router_panel.py` (4.7.I).
 - **tests/bench:** `test_coding_bench.py` (10.5).
 
 Новый код без теста — неоконченная работа; особенно для `Orchestrator`, `ModelPool`,
 `investigation`, `evidence`, `diagram`, `verifier`, `critic`, `EventBus`, `Policy Engine`,
 `apply_patch`, `run_tests`, `_verify_and_maybe_regen`, `_run_coding_flow`.
-
-**`[план]`** — оставшиеся тесты: `test_indexing_process.py` (2.3) — процессы вместо потоков.
 
 ## 10. Документация
 
@@ -1129,3 +1130,6 @@ uv run pytest --cov=agents --cov=core --cov=fs --cov=state --cov=tools --cov=ui 
     GUI не ждёт скан. Транспорт намеренно файловый: у frozen-сборки `console=False`
     stdout может отсутствовать. При `chunks=[]` старые чанки файла удаляются (иначе в
     выдаче остаётся устаревший текст). Регрессия: `tests/ui/test_indexing_process.py`.
+    **11.3**: `project_state.json` — объект `{schema_version, files}`; легаси-плоский
+    файл = версия 0. Не храни состояние в старом формате вручную — `ProjectState.save`
+    сам пишет версию, иначе при следующем открытии проекта будет полная переиндексация.
