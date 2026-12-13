@@ -449,7 +449,11 @@ profile → session → config → decorator**. `explain_policy` — пошаг�
   `index_filenames` (`Vagrantfile`, `Dockerfile`, `Makefile`, `site.yml`, `playbook.yml`, …).
   **9.4**: `read_file_content` для документов (PDF/DOCX/…) через `extract_document`.
   **11.3**: `INDEX_SCHEMA_VERSION` — версия схемы чанкинга; поднимать при смене логики
-  `chunk_file` (например, AST-чанки), `ProjectState` сохраняет её в `project_state.json`.
+  `chunk_file`, `ProjectState` сохраняет её в `project_state.json`.
+  **11.3 AST-чанки**: `chunk_boundary_ranges` — top-level `def`/`class` для Python (stdlib
+  `ast`, декораторы входят в диапазон), C#/Go/JS/TS — через `fs.intel.langs._grammar_or_none`
+  (только при extra `[intel]`). Объявление больше окна дробится построчно с перекрытием;
+  пустые края/хвостовой `\n` отбрасываются; `INDEX_SCHEMA_VERSION = 2`.
 - `fs/vector_store.py` — `VectorStore`: ChromaDB (коллекции `codebase`/`codebase_<hash>`,
   косинус), `add_chunks()`, `search()`, `delete_by_file()`, `clear()`.
   **Раздельные модели по типу файла** (`category_for_language()` — `docs`/`code`).
@@ -893,7 +897,7 @@ uv run pytest --cov=agents --cov=core --cov=fs --cov=state --cov=tools --cov=ui 
   `test_benchmark.py`, `test_mcp_client.py` (7), `test_intent_router.py` (4.7.I).
 - **fs:** `test_indexer.py`, `test_vector_store.py`, `test_bm25.py`,
   `test_document_extractors.py`, `test_project_map.py`, `test_intel_graph.py`,
-  `test_intel_complexity.py` (11.3).
+  `test_intel_complexity.py` (11.3), `test_ast_chunks.py` (11.3).
 - **state:** `test_session_store.py` (`parts_json` round-trip + миграция),
   `test_project_settings.py` (git_branch/hash), `test_inbox.py` (2.12).
 - **tools:** `test_attached_files.py`, `test_file_ops.py`, `test_file_ops_diff.py`,

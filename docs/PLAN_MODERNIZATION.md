@@ -982,11 +982,13 @@ capabilities MCP проходят через `effective_policy`, audit log, `Eve
 
 ### 11.3 Статический анализ кода и Git Intelligence — `[ ]`
 
-- [ ] AST-интеграция: переписать `FileIndexer.chunk_file` для Python/C#/JS/Go на чанки
-      по AST-узлам. НЕ добавлять `tree-sitter-languages`: в `fs/intel/langs.py` и extra `[intel]`
-      уже используются per-language пакеты (`tree_sitter_python`, `tree_sitter_c_sharp`, …) —
-      второй источник грамматик даст конфликт версий/ABI. Единственная точка загрузки —
-      существующий `_grammar_or_none`.
+- [x] AST-интеграция: `FileIndexer.chunk_file` собирает чанки по целым top-level
+      объявлениям. Python — stdlib `ast` (`def`/`async def`/`class`, декораторы входят
+      в диапазон); C#/Go/JS/TS — через `chunk_boundary_ranges` и существующий
+      `fs.intel.langs._grammar_or_none` (без `tree-sitter-languages`). Объявление больше
+      окна дробится построчно с перекрытием; пустые края/хвостовой `\n` в чанк не попадают.
+      Схема чанкинга — `INDEX_SCHEMA_VERSION = 2`, поэтому существующие индексы
+      переиндексируются. Тест: `tests/fs/test_ast_chunks.py`.
 - [x] Версия индекса: `chunk_id = md5(file_path:chunk_index)`; при смене схемы чанкинга
       индексы поедут, а `incremental_scan` сравнивает только sha256 файла — неизменённые
       файлы останутся со старыми строковыми чанками. `INDEX_SCHEMA_VERSION`
