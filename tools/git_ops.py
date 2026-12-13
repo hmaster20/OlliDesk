@@ -407,6 +407,75 @@ def get_branch_diff(
     return result
 
 
+def get_git_hotspots(
+    repo_path: Path | str,
+    *,
+    days: int = 14,
+    limit: int = 5,
+) -> list[dict[str, Any]]:
+    """[11.3] «Горячие точки» — файлы, которые чаще всего менялись за период.
+
+    Используется в `ProjectService.build_git_context`: модели полезно знать,
+    какие файлы недавно активно правились, — там вероятнее свежие баги и
+    контекст задачи.
+
+    Args:
+        repo_path: Корень репозитория.
+        days: Окно в днях (>= 1).
+        limit: Сколько файлов вернуть (1..20).
+
+    Returns:
+        Список dict с ключами ``path``, ``changes``, ``last_hash``,
+        ``last_date``, ``last_subject``; пустой при ошибке / не-репозитории.
+    """
+    window = max(1, int(days))
+    top_n = max(1, min(int(limit), 20))
+    out = _run_git_cli(
+        repo_path,
+        "log",
+        f"--since={window} days ago",
+        "--no-merges",
+        "--name-only",
+        "--pretty=format:",
+        timeout=10.0,
+    )
+    if not out:
+        return []
+
+    counts: dict[str, int] = {}
+    for raw in out.splitlines():
+        path = raw.strip()
+        if not path:
+            continue
+        counts[path] = counts.get(path, 0) + 1
+    if not counts:
+        return []
+
+    ranked = sorted(counts.items(), key=lambda item: (-item[1], item[0]))[:top_n]
+    hotspots: list[dict[str, Any]] = []
+    for path, changes in ranked:
+        last = _run_git_cli(
+            repo_path,
+            "log",
+            "-1",
+            "--date=short",
+            "--pretty=format:%h%x1f%ad%x1f%s",
+            "--",
+            path,
+        )
+        parts = (last or "").strip().split("\x1f")
+        hotspots.append(
+            {
+                "path": path,
+                "changes": changes,
+                "last_hash": parts[0] if len(parts) > 0 else "",
+                "last_date": parts[1] if len(parts) > 1 else "",
+                "last_subject": parts[2] if len(parts) > 2 else "",
+            }
+        )
+    return hotspots
+
+
 def get_recent_commits(
     repo_path: Path | str,
     limit: int = 10,

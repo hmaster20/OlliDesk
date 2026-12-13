@@ -155,6 +155,16 @@ class ProjectService:
                 lines.append("Последние коммиты:")
                 for c in snap.recent_commits:
                     lines.append(f"  • {c['hash']} {c['date']} {c['subject'][:80]}")
+            from tools.git_ops import get_git_hotspots
+
+            hotspots = get_git_hotspots(root, days=14, limit=5)
+            if hotspots:
+                lines.append("Горячие точки (чаще всего менялись за 14 дней):")
+                for h in hotspots:
+                    lines.append(
+                        f"  • {h['path']} — {h['changes']} изм., "
+                        f"последний {h['last_hash']} {h['last_date']} {h['last_subject'][:60]}"
+                    )
             if snap.uncommitted_diff:
                 lines.append("Незакоммиченные изменения (diff):")
                 lines.append(snap.uncommitted_diff)

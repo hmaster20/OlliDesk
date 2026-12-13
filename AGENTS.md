@@ -277,7 +277,7 @@ profile → session → config → decorator**. `explain_policy` — пошаг�
 - **`core/services/`** (2.8) — сервисы без Qt:
   - `memory_service.py` — эпизодическая память (4.3): `MemoryService`, `Reflection`, `Decision`, `Preference`, `RecallResult`; FTS5, `~/.ollidesk/memory.db`.
   - `tool_service.py` — policy → snapshot → execute → audit (2.8, 0.1.1, 10.9).
-  - `project_service.py` — кэш `ProjectIntel` (TTL 5 мин) + `git_snapshot` + `build_git_context` (2.8, 9.4).
+  - `project_service.py` — кэш `ProjectIntel` (TTL 5 мин) + `git_snapshot` + `build_git_context` (2.8, 9.4); **11.3**: блок «Горячие точки» из `get_git_hotspots`.
   - `model_service.py` — config + `reload_config` + `resolve_park`/`resolve_coder`/`resolve_paths` (2.8).
   - `chat_service.py` — `ChatRequestSnapshot` + `build_agent_context` + `pick_max_iterations` (2.8). **`[план 2.8]`** — миграция `_do_chat/_do_agent` на `ChatService.build_agent_context` отложена.
 
@@ -400,7 +400,8 @@ profile → session → config → decorator**. `explain_policy` — пошаг�
 - `tools/codebase_search.py::find_references` **(10.3)** — LSP `references` или эвристика
   через `VectorStore.search` (помечается «эвристика»).
 - `tools/git_ops.py` — `get_current_branch`, `get_branch_hash`, `get_uncommitted_diff`,
-  `get_branch_diff`, `get_recent_commits`, `commit`, `create_file_snapshot`,
+  `get_branch_diff`, `get_recent_commits`, **11.3** `get_git_hotspots` (файлы, которые
+  чаще менялись за 14 дней, + последний коммит), `commit`, `create_file_snapshot`,
   `restore_snapshot`, `load_snapshot_meta`, `cleanup_old_snapshots`, `file_fingerprint`.
   `tools/git_ops_tool.py` — `@tool`-обёртки: `get_git_status`, `create_snapshot`,
   `undo_file_snapshot`, `git_commit` (10.9, 9.4).
@@ -885,7 +886,7 @@ uv run pytest --cov=agents --cov=core --cov=fs --cov=state --cov=tools --cov=ui 
   `test_browser_client.py` (2.11), `test_search_providers.py` (2.13),
   `test_model_pool_park.py` (4.1), `test_hierarchical_context.py` (4.2),
   `test_verifier_in_loop.py` (10.4), `test_lsp_bridge_integration.py` (10.3),
-  `test_git_context.py` (9.4), `test_orchestrator_coding.py` (10.7),
+  `test_orchestrator_coding.py` (10.7),
   `test_model_routing_coding.py` (10.6), `test_hf_search.py` (9.3.1),
   `test_benchmark.py`, `test_mcp_client.py` (7), `test_intent_router.py` (4.7.I).
 - **fs:** `test_indexer.py`, `test_vector_store.py`, `test_bm25.py`,
@@ -896,7 +897,9 @@ uv run pytest --cov=agents --cov=core --cov=fs --cov=state --cov=tools --cov=ui 
   `test_shell_ops.py`, `test_shell_allowlist.py` (0.1.1), `test_apply_patch.py` (10.1),
   `test_run_tests.py` (10.2), `test_find_references.py` (10.3),
   `test_stale_check.py` (10.9), `test_snapshot.py` (10.9),
-  `test_git_ops.py`, `test_git_commit.py` (9.4), `test_lsp_diagnostics.py` (10.8),
+  `test_git_ops.py`, `test_git_context.py` (9.4), `test_git_commit_tool.py` (9.4),
+  `test_git_hotspots.py` (11.3),
+  `test_lsp_diagnostics.py` (10.8),
   `test_browser_ops.py` (2.11), `test_web_search_chain.py` (2.13), `test_mcp_ops.py` (7),
   `test_registry_unique.py` (0.4).
 - **ui:** `test_tool_confirmation_coerce.py`, `test_auto_scroll.py`, `test_theme_tokens.py`,

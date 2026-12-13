@@ -998,9 +998,11 @@ capabilities MCP проходят через `effective_policy`, audit log, `Eve
 - [ ] **Radon & Complexity**: Добавить `radon` для Python. В `ProjectIntel` вычислять
       цикломатическую сложность (CC) для каждой функции. Передавать LLM: "Функция X имеет
       CC=15 (высокая), вероятно содержит баги".
-- [ ] **Git Intelligence**: Использовать `git log -p` и `git diff` для создания
-      структурированной сводки: "Файл X менялся 5 раз за неделю, последний коммит "fix
-      auth bug" от Ивана". Передавать эту сводку в системный промпт как "горячие точки".
+- [x] **Git Intelligence**: `tools/git_ops.py::get_git_hotspots()` — файлы, которые чаще
+      всего менялись за окно (по умолчанию 14 дней), с числом изменений и последним
+      коммитом (hash/date/subject). `ProjectService.build_git_context` добавляет блок
+      «Горячие точки» в `git_context` для AGENT. Тест: `tests/tools/test_git_hotspots.py`,
+      `tests/core/test_project_service.py`.
 - [ ] **LSP-enhanced DependencyGraph**: Использовать `agents/lsp_bridge.py` (LSP) для
       дополнения `fs/intel/` реальными вызовами функций, а не только текстовыми совпадениями.
       Это устранит «слепые зоны» в графе для динамических языков и рефлексии.
