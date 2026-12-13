@@ -995,9 +995,11 @@ capabilities MCP проходят через `effective_policy`, audit log, `Eve
       `IndexingController.configure` очищает `VectorStore` — полная переиндексация.
       Легаси-плоский файл состояния трактуется как версия 0. Тест:
       `tests/ui/test_index_schema_version.py`.
-- [ ] **Radon & Complexity**: Добавить `radon` для Python. В `ProjectIntel` вычислять
-      цикломатическую сложность (CC) для каждой функции. Передавать LLM: "Функция X имеет
-      CC=15 (высокая), вероятно содержит баги".
+- [x] **Сложность (CC)**: `fs/intel/python.py::cyclomatic_complexity` считает CC по AST
+      без внешней зависимости (`radon` в окружении есть, но не объявлен в `pyproject.toml`;
+      дублировать источник метрик не стали). CC пишется в `Symbol.metadata["complexity"]`,
+      `RepoMap.level1` помечает функции `[CC=N]` при N ≥ 10 — модели видно «горячие»
+      функции без чтения тела. Тест: `tests/fs/test_intel_complexity.py`.
 - [x] **Git Intelligence**: `tools/git_ops.py::get_git_hotspots()` — файлы, которые чаще
       всего менялись за окно (по умолчанию 14 дней), с числом изменений и последним
       коммитом (hash/date/subject). `ProjectService.build_git_context` добавляет блок

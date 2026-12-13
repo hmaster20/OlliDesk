@@ -467,7 +467,9 @@ profile → session → config → decorator**. `explain_policy` — пошаг�
 - `fs/intel/` — Project Intelligence: `analyze_project()`, `DependencyGraph`,
   `RepoMap`, `detect_and_parse_all` (`langs.py`), доменные парсеры `ansible.py`,
   `terraform.py`, `vagrant.py`, `csharp.py`, `python.py`. Детерминированное понимание
-  проекта: LLM не читает проект «в лоб».
+  проекта: LLM не читает проект «в лоб». **11.3**: `python.py::cyclomatic_complexity`
+  (CC по AST, без radon) → `Symbol.metadata["complexity"]`; `RepoMap.level1` помечает
+  функции `[CC=N]` при N ≥ 10.
 - `fs/document_extractors.py` — **Фаза 5 + 9.7** `extract_document(path, *, use_ocr=False)`,
   `is_document`, `language_for_document`, `SUPPORTED_EXTENSIONS`, `_ocr_pdf`. PDF (pdfplumber
   → pypdf), DOCX (python-docx), PPTX (python-pptx), XLSX (openpyxl), RTF (striprtf).
@@ -890,7 +892,8 @@ uv run pytest --cov=agents --cov=core --cov=fs --cov=state --cov=tools --cov=ui 
   `test_model_routing_coding.py` (10.6), `test_hf_search.py` (9.3.1),
   `test_benchmark.py`, `test_mcp_client.py` (7), `test_intent_router.py` (4.7.I).
 - **fs:** `test_indexer.py`, `test_vector_store.py`, `test_bm25.py`,
-  `test_document_extractors.py`, `test_project_map.py`.
+  `test_document_extractors.py`, `test_project_map.py`, `test_intel_graph.py`,
+  `test_intel_complexity.py` (11.3).
 - **state:** `test_session_store.py` (`parts_json` round-trip + миграция),
   `test_project_settings.py` (git_branch/hash), `test_inbox.py` (2.12).
 - **tools:** `test_attached_files.py`, `test_file_ops.py`, `test_file_ops_diff.py`,
