@@ -62,6 +62,9 @@ def parse_python_file(
                     metadata={
                         "bases": bases,
                         "methods": [m.name for m in node.body if isinstance(m, ast.FunctionDef)],
+                        # [11.3] Границы символа для LSP call-graph: по ним
+                        # определяется вызывающая функция по позиции ссылки.
+                        "end_line": node.end_lineno or node.lineno,
                     },
                 )
             )
@@ -80,6 +83,8 @@ def parse_python_file(
                         # [11.3] Цикломатическая сложность: LLM видит «горячие»
                         # функции без чтения тела.
                         "complexity": cyclomatic_complexity(node),
+                        # [11.3] Границы символа для LSP call-graph.
+                        "end_line": node.end_lineno or node.lineno,
                     },
                 )
             )

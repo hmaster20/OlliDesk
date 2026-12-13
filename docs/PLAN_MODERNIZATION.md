@@ -980,7 +980,7 @@ capabilities MCP проходят через `effective_policy`, audit log, `Eve
       добавить конфигурацию: маленькая модель (1.5B) генерирует черновик, большая (32B)
       проверяет. Это даст скорость 1.5B и качество 32B на CPU.
 
-### 11.3 Статический анализ кода и Git Intelligence — `[ ]`
+### 11.3 Статический анализ кода и Git Intelligence — `[x]`
 
 - [x] AST-интеграция: `FileIndexer.chunk_file` собирает чанки по целым top-level
       объявлениям. Python — stdlib `ast` (`def`/`async def`/`class`, декораторы входят
@@ -1007,9 +1007,15 @@ capabilities MCP проходят через `effective_policy`, audit log, `Eve
       коммитом (hash/date/subject). `ProjectService.build_git_context` добавляет блок
       «Горячие точки» в `git_context` для AGENT. Тест: `tests/tools/test_git_hotspots.py`,
       `tests/core/test_project_service.py`.
-- [ ] **LSP-enhanced DependencyGraph**: Использовать `agents/lsp_bridge.py` (LSP) для
-      дополнения `fs/intel/` реальными вызовами функций, а не только текстовыми совпадениями.
-      Это устранит «слепые зоны» в графе для динамических языков и рефлексии.
+- [x] **LSP-enhanced DependencyGraph**: `agents/lsp_graph.py::collect_lsp_call_edges`
+      точечно дополняет `fs/intel` реальными вызовами через `textDocument/references`
+      (`LspBridge.references`), а не только текстовыми совпадениями имён. Границы
+      символов (`Symbol.metadata["end_line"]`) пишут Python- и tree-sitter-парсеры;
+      вызывающая функция определяется по позиции ссылки. Обогащение запускается только
+      для `bug_analysis`/`refactor_plan` в coding-флоу (`Orchestrator._augment_graph_with_lsp`)
+      с потолком символов/таймаутами; недоступность LSP не блокирует флоу.
+      `DependencyGraph.add_call_edges` дедуплицирует рёбра и пересчитывает ранги.
+      Тест: `tests/agents/test_lsp_graph.py`.
 
 ### 11.4 Проактивность (Background Agent) — `[ ]`
 - [ ] **Фоновый аудит проекта**: При открытии проекта запускать в отдельном `QProcess`

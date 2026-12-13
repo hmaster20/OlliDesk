@@ -136,6 +136,36 @@ class DependencyGraph:
         self._adj.setdefault(e.source, []).append(e)
         self._radj.setdefault(e.target, []).append(e)
 
+    def refresh_rankings(self) -> None:
+        """Пересчитывает степени и score после добавления рёбер (11.3)."""
+        for n in self.nodes.values():
+            n.indegree = 0
+            n.outdegree = 0
+            n.score = 0.0
+        self._compute_degrees()
+        self._score([], {})
+
+    def add_call_edges(self, edges: Iterable[GraphEdge]) -> int:
+        """[11.3] Добавляет рёбра LSP call-graph и обновляет ранги.
+
+        Дубликаты (source, target, kind) и рёбра на несуществующие узлы
+        отбрасываются. Возвращает число реально добавленных рёбер.
+        """
+        existing = {(e.source, e.target, e.kind) for e in self.edges}
+        added = 0
+        for e in edges:
+            if e.source not in self.nodes or e.target not in self.nodes:
+                continue
+            key = (e.source, e.target, e.kind)
+            if key in existing:
+                continue
+            existing.add(key)
+            self.add_edge(e)
+            added += 1
+        if added:
+            self.refresh_rankings()
+        return added
+
     def _link_imports(
         self,
         files: list[FileRecord],

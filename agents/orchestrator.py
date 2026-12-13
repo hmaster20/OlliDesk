@@ -771,6 +771,31 @@ class Orchestrator:
     # 10.7: coding-флоу
     # ------------------------------------------------------------------
 
+    async def _augment_graph_with_lsp(
+        self,
+        project_root: Path,
+        intel: ProjectIntel,
+        ev: Callable[[str, dict[str, Any]], None],
+        *,
+        bridge: Any = None,
+    ) -> int:
+        """[11.3] Дополняет граф реальными вызовами через LSP (точечно).
+
+        Запускается только для ``bug_analysis``/``refactor_plan``: полный
+        call-graph дорог. Ошибки/LSP-недоступность не блокируют coding-флоу.
+        """
+        try:
+            from agents.lsp_graph import collect_lsp_call_edges
+
+            edges = await collect_lsp_call_edges(project_root, intel.symbols, bridge=bridge)
+            added = intel.graph.add_call_edges(edges)
+            if added:
+                ev("lsp_calls", {"added": added, "symbols": len(intel.symbols)})
+            return added
+        except Exception:
+            logger.debug("Orchestrator: LSP call-graph не удался", exc_info=True)
+            return 0
+
     async def _run_coding_flow(
         self,
         user_query: str,
@@ -818,6 +843,8 @@ class Orchestrator:
 
         # 1. Plan: coder получает задачу и карту проекта.
         ev("coding_plan", {"task": task})
+        if task in {"bug_analysis", "refactor_plan"}:
+            await self._augment_graph_with_lsp(project_root, intel, ev)
         plan_prompt = self._build_coding_plan_prompt(user_query, intel, task)
         planner = self.pool.client(Role.PLANNER)
         plan_text = await self._gen(

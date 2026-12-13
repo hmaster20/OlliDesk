@@ -88,6 +88,7 @@ OlliDesk/
 │   ├── search_providers.py  # SearXNG / OpenSERP / Yandex / Ollama / DDG
 │   ├── benchmark.py         # Замеры TTFT/tok/s/load
 │   ├── lsp_bridge.py        # LSP-мост (definition, references, diagnostics)
+│   ├── lsp_graph.py         # 11.3: LSP call-graph → DependencyGraph (точечно)
 │   └── ... (base, protocols, ollama_client, local_llm_client, model_router, model_pool, orchestrator, agent_loop, investigation, hypotheses, evidence, diagram, critic, verifier, history_compactor, tool_registry, tool_call_parser, tool_grammar, context_loader, slm_optimizer, slm_selector, gguf_reader, hardware_profile, rule_based_fallback, intent_router, download_slm, gpu_utils)
 ├── tools/                   # Инструменты (@tool), декларативный список tools/registry.py
 │   ├── test_ops.py          # run_tests (pytest/unittest/dotnet/go/npm)
@@ -311,6 +312,7 @@ profile → session → config → decorator**. `explain_policy` — пошаг�
 | `agents/gguf_reader.py` | `read_gguf_meta()`: чтение метаданных GGUF напрямую; `GGUFMeta`, `kv_bytes_per_token_fp16/q8` |
 | `agents/hardware_profile.py` | `HardwareProfile`, `CPUInfo`, `GPUInfo`, `RAMInfo`; `get_hardware_profile()`; свойства `usable_vram_mb` (`GPUInfo`), `threads_for_llm` (`CPUInfo`), `best_gpu` (`HardwareProfile`) |
 | `agents/lsp_bridge.py` | LSP-мост: JSON-RPC 2.0 over stdio, `definition()`/`references()`, `diagnostics()`/`diagnostics_async()`, `_get_default()` (синглтон), `ensure_installed()`, `stop_all()`; `_language_for_path` — маппинг расширений (`.py`→python, `.cs`→csharp, `.rb`→ruby, `.go`→go, `.tf`→terraform). **10.8**: `diagnostics` вызывается из `write_file`/`apply_patch` |
+| `agents/lsp_graph.py` | **11.3** `collect_lsp_call_edges(root, symbols, *, bridge, max_targets=40, timeout_s=2.0)` — рёбра `calls` через `textDocument/references`; вызывающая функция определяется по `metadata["end_line"]`; приоритет целей — классы/интерфейсы, затем публичные функции. Вызывается из `Orchestrator._augment_graph_with_lsp` только для `bug_analysis`/`refactor_plan`; недоступность LSP не блокирует флоу |
 | `agents/rule_based_fallback.py` | Ответы без LLM (регулярки: погода, время, дата) |
 | `agents/intent_router.py` | **4.7.I** Rule-based fast-path: `Intent` (`close`/`clarify`/`other`), `IntentResult`, `classify_intent(text)`. `Close` («спасибо», «понял», «ясно») отвечает без LLM; `Clarify` («объясни», «почему») задаёт фокус на объяснение через `AgentContext.extra_rules`. `Approve`/`Reject` намеренно не парсятся — только через диалог подтверждения и Policy Engine |
 | `agents/download_slm.py` | Скачивание/удаление GGUF с HF, обработка split-GGUF, резолвер путей LM Studio (`model_dir_for`, индекс `(repo, file)`), импорт/миграция каталога. Локальные проверки не ходят в сеть |
@@ -473,7 +475,9 @@ profile → session → config → decorator**. `explain_policy` — пошаг�
   `terraform.py`, `vagrant.py`, `csharp.py`, `python.py`. Детерминированное понимание
   проекта: LLM не читает проект «в лоб». **11.3**: `python.py::cyclomatic_complexity`
   (CC по AST, без radon) → `Symbol.metadata["complexity"]`; `RepoMap.level1` помечает
-  функции `[CC=N]` при N ≥ 10.
+  функции `[CC=N]` при N ≥ 10. Парсеры пишут `metadata["end_line"]` (Python — `end_lineno`,
+  tree-sitter — `end_point`) для LSP call-graph; `DependencyGraph.add_call_edges`
+  дедуплицирует рёбра `calls` и пересчитывает ранги.
 - `fs/document_extractors.py` — **Фаза 5 + 9.7** `extract_document(path, *, use_ocr=False)`,
   `is_document`, `language_for_document`, `SUPPORTED_EXTENSIONS`, `_ocr_pdf`. PDF (pdfplumber
   → pypdf), DOCX (python-docx), PPTX (python-pptx), XLSX (openpyxl), RTF (striprtf).
@@ -892,7 +896,7 @@ uv run pytest --cov=agents --cov=core --cov=fs --cov=state --cov=tools --cov=ui 
   `test_browser_client.py` (2.11), `test_search_providers.py` (2.13),
   `test_model_pool_park.py` (4.1), `test_hierarchical_context.py` (4.2),
   `test_verifier_in_loop.py` (10.4), `test_lsp_bridge_integration.py` (10.3),
-  `test_orchestrator_coding.py` (10.7),
+  `test_lsp_graph.py` (11.3), `test_orchestrator_coding.py` (10.7),
   `test_model_routing_coding.py` (10.6), `test_hf_search.py` (9.3.1),
   `test_benchmark.py`, `test_mcp_client.py` (7), `test_intent_router.py` (4.7.I).
 - **fs:** `test_indexer.py`, `test_vector_store.py`, `test_bm25.py`,
@@ -1143,3 +1147,11 @@ uv run pytest --cov=agents --cov=core --cov=fs --cov=state --cov=tools --cov=ui 
     **11.3**: `project_state.json` — объект `{schema_version, files}`; легаси-плоский
     файл = версия 0. Не храни состояние в старом формате вручную — `ProjectState.save`
     сам пишет версию, иначе при следующем открытии проекта будет полная переиндексация.
+45. **LSP call-graph — только точечно (11.3).** `collect_lsp_call_edges` делает отдельный
+    `textDocument/references` на символ, поэтому запускается лишь для `bug_analysis`/
+    `refactor_plan` и с потолком `max_targets=40` + таймаутом на символ. Ошибка/таймаут/
+    недоступность сервера не должны ронять coding-флоу (`Orchestrator._augment_graph_with_lsp`
+    возвращает 0). Вызывающая функция определяется по `Symbol.metadata["end_line"]`; если
+    парсер языка не пишет границы, ребро не появится. `add_call_edges` дедуплицирует рёбра
+    и пересчитывает ранги; повторный прогон по тому же `ProjectIntel` не раздувает граф.
+    Не гоняй LSP по всему проекту и не делай его обязательным для индексации.
