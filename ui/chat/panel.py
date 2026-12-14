@@ -1097,10 +1097,9 @@ class ChatPanel(QWidget, BackendsMixin, ResearchMixin, OllamaModelsMixin):
 
         # 12.4: «Очистить» убрано из верхней панели — очистка только через
         # контекстное меню сессии в сайдбаре. Виджет сохранён для API.
-        self.clear_btn = QPushButton("Очистить")
+        self.clear_btn = QPushButton("Очистить", self)
         self.clear_btn.setStyleSheet("font-size: 13px; padding: 4px 12px;")
         self.clear_btn.clicked.connect(self._clear_chat)
-        self.clear_btn.setParent(self)
         self.clear_btn.setVisible(False)
 
         layout.addLayout(top_bar)
@@ -1244,6 +1243,10 @@ class ChatPanel(QWidget, BackendsMixin, ResearchMixin, OllamaModelsMixin):
 
         layout.addLayout(input_layout)
 
+        # 13.1: единая перекраска композера/статусов токенами темы.
+        # Вызывается и при смене темы, чтобы inline-цвета не застревали.
+        self._apply_composer_theme()
+
     @Slot()
     def _on_input_text_changed(self) -> None:
         """Обновляет popup и placeholder при вводе в поле.
@@ -1335,20 +1338,23 @@ class ChatPanel(QWidget, BackendsMixin, ResearchMixin, OllamaModelsMixin):
                     return True
             elif event.type() == QEvent.Type.KeyPress and isinstance(event, QKeyEvent):
                 if event.key() == Qt.Key.Key_Escape:
+                    # 13.1: Esc останавливает генерацию; иначе скрывает автодополнение.
+                    if self._generating:
+                        self._stop_generation()
+                        return True
                     if self._command_completer is not None:
                         self._command_completer.hide_popup()
                     self._command_popup_active = False
                     return True
-
-        if (
-            obj is self.input_edit
-            and event.type() == QEvent.Type.KeyPress
-            and isinstance(event, QKeyEvent)
-            and event.key() == Qt.Key.Key_Return
-            and event.modifiers() == Qt.KeyboardModifier.ControlModifier
-        ):
-            self._toggle_send_stop()
-            return True
+                # 13.1: Ctrl+Enter отправляет только в простое. Во время
+                # генерации он не отменяет прогон — для этого Esc или «■».
+                if (
+                    event.key() in (Qt.Key.Key_Return, Qt.Key.Key_Enter)
+                    and event.modifiers() & Qt.KeyboardModifier.ControlModifier
+                ):
+                    if not self._generating:
+                        self._send_message()
+                    return True
 
         if obj is self.scroll_area.viewport() and event.type() == QEvent.Type.Resize:
             self._update_bubble_width()
@@ -3030,6 +3036,30 @@ class ChatPanel(QWidget, BackendsMixin, ResearchMixin, OllamaModelsMixin):
         "error": "#c0392b",  # тёмно-красный — «ошибка»
     }
 
+    def _refresh_send_button_style(self) -> None:
+        """13.1: обновляет вид кнопки «Отправить»/«Стоп» из токенов темы.
+
+        Вызывается при смене состояния активности и при переключении темы,
+        поэтому кнопка не остаётся в старом цвете.
+        """
+        colors = get_colors("dark" if self._is_dark else "light")
+        if self._generating:
+            bg = self._STOP_BUTTON_BG.get(self._activity_state, colors.danger)
+            self.send_btn.setText("■")
+            self.send_btn.setStyleSheet(
+                f"font-size: 18px; padding: 8px 20px; background: {bg};"
+                " color: white; border: none; border-radius: 4px;"
+            )
+            label = self._ACTIVITY_LABELS.get(self._activity_state, self._activity_state)
+            self.send_btn.setToolTip(f"{label}\nНажмите, чтобы остановить (Esc)")
+        else:
+            self.send_btn.setText("▶ Отправить")
+            self.send_btn.setStyleSheet(
+                f"font-size: 14px; padding: 8px 20px; background: {colors.accent};"
+                " color: white; border: none; border-radius: 4px;"
+            )
+            self.send_btn.setToolTip("Отправить (Ctrl+Enter)")
+
     def _set_activity_state(self, state: str, detail: str = "") -> None:
         """Единый индикатор активности."""
         icon = self._ACTIVITY_ICONS.get(state, "●")
@@ -3040,21 +3070,7 @@ class ChatPanel(QWidget, BackendsMixin, ResearchMixin, OllamaModelsMixin):
         if self._dashboard is not None:
             self._dashboard.set_activity_state(state)
 
-        if self._generating:
-            self.send_btn.setText("■")
-            bg = self._STOP_BUTTON_BG.get(state, "#d32f2f")
-            self.send_btn.setStyleSheet(
-                f"font-size: 18px; padding: 8px 20px; background: {bg};"
-                " color: white; border: none; border-radius: 4px;"
-            )
-            self.send_btn.setToolTip(f"{full}\nНажмите, чтобы остановить")
-        else:
-            self.send_btn.setText("▶ Отправить")
-            self.send_btn.setStyleSheet(
-                "font-size: 14px; padding: 8px 20px; background: #1976d2;"
-                " color: white; border: none; border-radius: 4px;"
-            )
-            self.send_btn.setToolTip("Отправить (Ctrl+Enter)")
+        self._refresh_send_button_style()
 
     def _build_assistant_message(self, *, fallback_text: str = "") -> ChatMessage:
         """Собирает ChatMessage из накопленных частей текущего ответа.
@@ -3771,9 +3787,66 @@ class ChatPanel(QWidget, BackendsMixin, ResearchMixin, OllamaModelsMixin):
             self._dashboard.set_activity_state(self._activity_state)
             self._dashboard.set_mode(self._current_mode().value)
 
+    def _apply_composer_theme(self) -> None:
+        """13.1: перекрашивает композер и строки статуса под текущую тему."""
+        colors = get_colors("dark" if self._is_dark else "light")
+        self.tool_status_label.setStyleSheet(
+            f"font-size: 12px; padding: 4px 8px; background: {colors.surface_alt};"
+            f" color: {colors.success}; border: 1px solid {colors.success};"
+            " border-radius: 4px; margin: 2px 0;"
+        )
+        self.scroll_area.setStyleSheet(
+            f"QScrollArea {{ border: 1px solid {colors.border};"
+            " border-radius: 4px; background: transparent; }"
+        )
+        self.status_label.setStyleSheet(
+            f"font-size: 12px; color: {colors.text_muted}; padding: 4px 8px;"
+            f" background: {colors.surface_alt}; border-radius: 4px;"
+        )
+        self.model_fact_pill.setStyleSheet(
+            "font-size: 12px; padding: 3px 10px; border-radius: 10px;"
+            f" background: {colors.surface_alt}; color: {colors.text};"
+        )
+        # Рамка и фон поля ввода — из глобального QSS, чтобы работал focus-ring
+        # (`QTextEdit:focus`). Inline оставляем только размер шрифта.
+        self.input_edit.setStyleSheet("font-size: 14px;")
+        self.attach_btn.setStyleSheet(
+            "QPushButton { font-size: 16px; padding: 8px 12px;"
+            " background: transparent; border: none; }"
+            f" QPushButton:hover {{ background: {colors.surface_hover};"
+            " border-radius: 4px; }"
+        )
+        self.gear_btn.setStyleSheet(
+            "QPushButton { font-size: 16px; padding: 2px 8px; border: none;"
+            " background: transparent; }"
+            f" QPushButton:hover {{ background: {colors.surface_hover}; border-radius: 4px; }}"
+        )
+        self.project_tree_btn.setStyleSheet(
+            "QPushButton { font-size: 14px; padding: 2px 8px; border: none;"
+            " background: transparent; }"
+            f" QPushButton:hover {{ background: {colors.surface_hover}; border-radius: 4px; }}"
+            f" QPushButton:checked {{ background: {colors.accent_muted}; border-radius: 4px; }}"
+        )
+        self.back_to_development_btn.setStyleSheet(
+            "QPushButton { font-size: 12px; padding: 2px 8px;"
+            f" background: {colors.surface_alt}; color: {colors.accent};"
+            f" border: 1px solid {colors.accent_muted}; border-radius: 4px; }}"
+            f" QPushButton:hover {{ background: {colors.surface_hover}; }}"
+        )
+        self.continue_btn.setStyleSheet(
+            f"font-size: 14px; padding: 8px 16px; background: {colors.warning};"
+            " color: #ffffff; border: none; border-radius: 4px;"
+        )
+        self.continue_unlimited_btn.setStyleSheet(
+            f"font-size: 13px; padding: 8px 12px; background: {colors.danger};"
+            " color: #ffffff; border: none; border-radius: 4px;"
+        )
+        self._refresh_send_button_style()
+
     def set_theme(self, theme: str) -> None:
         """Переключает тему чата (light / dark)."""
         self._is_dark = theme != "light"
+        self._apply_composer_theme()
         self._apply_theme_to_messages()
         logger.debug(f"ChatPanel theme={theme} (is_dark={self._is_dark})")
 

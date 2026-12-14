@@ -599,10 +599,10 @@ QSplitter::handle {{
     background-color: {c.border};
 }}
 QSplitter::handle:horizontal {{
-    width: 1px;
+    width: 4px;
 }}
 QSplitter::handle:vertical {{
-    height: 1px;
+    height: 4px;
 }}
 QSplitter::handle:hover {{
     background-color: {c.accent};

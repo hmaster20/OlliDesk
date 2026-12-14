@@ -101,7 +101,7 @@ class MainWindow(QMainWindow):
         self.config = config
         self.project_path: Path | None = None
         self._update_window_title()
-        self.setMinimumSize(1200, 800)
+        self.setMinimumSize(1024, 680)
         self.resize(1600, 1000)
         db_path = get_app_data_dir() / "sessions.db"
         self.session_store = SessionStore(db_path)
@@ -121,7 +121,6 @@ class MainWindow(QMainWindow):
         self._setup_menu()
         self._setup_status_bar()
         self._register_palette_commands()
-        self._install_global_shortcuts()
         self.ollama_controller.check_connection()
 
         self.chat_panel.settings_changed.connect(self._on_chat_settings_changed)
@@ -201,22 +200,28 @@ class MainWindow(QMainWindow):
 
         sessions_panel = self._create_sessions_panel()
         self.sessions_sidebar = sessions_panel
+        sessions_panel.setMinimumWidth(180)
         self.main_splitter.addWidget(sessions_panel)
 
         center_panel = self._create_center_panel()
+        center_panel.setMinimumWidth(360)
         self.main_splitter.addWidget(center_panel)
 
         catalog_panel = self._create_catalog_panel()
         self.catalog_panel = catalog_panel
         # Совместимость: старое имя использовалось тестами/слотами до 12.4.
         self.left_panel = catalog_panel
+        catalog_panel.setMinimumWidth(200)
         catalog_panel.setVisible(False)  # без каталога правая панель скрыта
         self.main_splitter.addWidget(catalog_panel)
+
+        self.main_splitter.setChildrenCollapsible(False)
+        self.main_splitter.setStretchFactor(1, 1)
 
         self.search_cache = SearchCache(get_app_data_dir() / "cache")
         self.chat_panel.set_search_cache(self.search_cache)
 
-        self.main_splitter.setSizes([260, 960, 320])
+        self.main_splitter.setSizes([240, 720, 280])
         layout.addWidget(self.main_splitter, stretch=1)
 
         self.chat_panel.project_tree_toggled.connect(self._on_project_tree_toggled)
@@ -580,7 +585,6 @@ class MainWindow(QMainWindow):
 
         # Слева — путь к каталогу.
         self.project_label = QLabel("Каталог: не открыт")
-        self.project_label.setStyleSheet("padding: 5px;")
         self.status_bar.addWidget(self.project_label)
 
         # Справа — приборная панель.
@@ -596,23 +600,6 @@ class MainWindow(QMainWindow):
 
         self.dashboard.pill_visibility_changed.connect(self._on_pill_visibility_changed)
         self.dashboard.apply_visibility_settings(self.config.hidden_status_pills)
-
-    def _install_global_shortcuts(self) -> None:
-        """Ctrl+Shift+P — глобальный shortcut на всё окно.
-
-        Меню `View → Палитра команд…` уже имеет такой же shortcut —
-        при фокусе в меню QAction сработает. Глобальный QShortcut нужен,
-        когда фокус в поле ввода чата, в дереве, в редакторе — где
-        QAction меню не получает key event.
-        """
-        from PySide6.QtGui import QKeySequence, QShortcut
-
-        try:
-            shortcut = QShortcut(QKeySequence("Ctrl+Shift+P"), self)
-            shortcut.setContext(Qt.ShortcutContext.WindowShortcut)
-            shortcut.activated.connect(self._open_command_palette)
-        except Exception:
-            logger.debug("Не удалось установить Ctrl+Shift+P на окно", exc_info=True)
 
     def _register_palette_commands(self) -> None:
         """Регистрирует команды палитры.

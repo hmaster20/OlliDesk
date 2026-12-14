@@ -61,6 +61,8 @@ def _contrast_ratio(fg: str, bg: str) -> float:
 
 
 _HEX_RE = re.compile(r"^#[0-9a-fA-F]{6}$")
+# Полупрозрачные подложки карточек инструментов задаются в rgba(...).
+_RGBA_RE = re.compile(r"^rgba\(\s*\d{1,3}\s*,\s*\d{1,3}\s*,\s*\d{1,3}\s*,\s*(0|1|0?\.\d+)\s*\)$")
 
 
 @pytest.mark.parametrize(
@@ -71,9 +73,11 @@ _HEX_RE = re.compile(r"^#[0-9a-fA-F]{6}$")
     ],
 )
 def test_all_tokens_are_valid_hex(colors: ColorTokens, name: str) -> None:
-    """Все цветовые поля — валидный '#rrggbb'."""
+    """Все цветовые поля — валидный '#rrggbb' или rgba(...)."""
     for field_name, value in colors.__dict__.items():
-        assert _HEX_RE.match(value), f"{name}.{field_name}={value!r} не #rrggbb"
+        assert _HEX_RE.match(value) or _RGBA_RE.match(value), (
+            f"{name}.{field_name}={value!r} не #rrggbb/rgba"
+        )
 
 
 # ============================================================================

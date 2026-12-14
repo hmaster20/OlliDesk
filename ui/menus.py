@@ -28,7 +28,7 @@
 from __future__ import annotations
 
 from loguru import logger
-from PySide6.QtCore import Signal
+from PySide6.QtCore import Qt, Signal
 from PySide6.QtGui import QAction, QKeySequence
 from PySide6.QtWidgets import QMenu, QMenuBar
 
@@ -142,6 +142,13 @@ class AppMenuBar(QMenuBar):
         show_editor.triggered.connect(self.show_editor_requested.emit)
         view_menu.addAction(show_editor)
 
+        # 13.2: палитра команд доступна из меню, а не только невидимым shortcut.
+        palette = QAction("&Палитра команд…", self)
+        palette.setShortcut(QKeySequence("Ctrl+Shift+P"))
+        palette.setShortcutContext(Qt.ShortcutContext.ApplicationShortcut)
+        palette.triggered.connect(self.command_palette_requested.emit)
+        view_menu.addAction(palette)
+
         self.project_structure_action = QAction("Показать/скрыть &структуру каталога", self)
         self.project_structure_action.setShortcut(QKeySequence("F4"))
         self.project_structure_action.setCheckable(True)
@@ -238,7 +245,7 @@ class AppMenuBar(QMenuBar):
         groups = {
             "Основное": ["activity", "backend", "pipeline", "freedom"],
             "Модели и производительность": ["perf", "coder", "rag", "tools", "budget"],
-            "Сеть и среда": ["net", "git_branch", "mcp", "memory", "inbox"],
+            "Сеть и среда": ["net", "git_branch", "mcp", "memory", "inbox", "events"],
         }
         labels = {
             "activity": "Активность",
@@ -255,6 +262,7 @@ class AppMenuBar(QMenuBar):
             "mcp": "MCP-серверы",
             "memory": "Память",
             "inbox": "Очередь запросов",
+            "events": "Лента событий",
         }
 
         self._status_actions = {}
