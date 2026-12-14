@@ -45,6 +45,15 @@ def _theme_colors(dark: bool) -> ColorTokens:
     return get_colors("dark" if dark else "light")
 
 
+# [11.1] Маркер, которым verifier/промпт помечают неподтверждённые утверждения.
+_UNVERIFIED_MARKER = "не подтверждено"
+
+
+def needs_verification(text: str | None) -> bool:
+    """True, если в ответе есть неподтверждённые утверждения (11.1)."""
+    return _UNVERIFIED_MARKER in (text or "").lower()
+
+
 # Единый стиль action-кнопок в пузыре и карточках.
 _ACTION_BTN_CSS_TEMPLATE = """
 QPushButton {{
@@ -1295,6 +1304,26 @@ class ChatMessageItem(QWidget):
         header_row.addStretch()
         bubble_layout.addLayout(header_row)
 
+        # [11.1] Бейдж «требует проверки» — показывается, если в ответе есть
+        # неподтверждённые утверждения. Скрыт до явного `mark_unverified()`.
+        self._verification_badge: QLabel | None = None
+        if is_assistant:
+            badge = QLabel("⚠️ Требует проверки")
+            badge.setToolTip(
+                "В ответе есть утверждения, которые не удалось подтвердить "
+                "контекстом проекта (verifier)."
+            )
+            badge.setStyleSheet(
+                "background: transparent;"
+                f" color: {c.warning};"
+                " font-weight: 600;"
+                " font-size: 11px;"
+                " padding: 0 0 2px 0;"
+            )
+            badge.hide()
+            bubble_layout.addWidget(badge)
+            self._verification_badge = badge
+
         # [9.7] Миниатюры прикреплённых изображений.
         if self._images and is_user:
             self._image_strip = QWidget()
@@ -1377,6 +1406,44 @@ class ChatMessageItem(QWidget):
     def append_text(self, token: str) -> None:
         self.content += token
         self._ensure_text_widget().append_text(token)
+
+    # ---------------------------------------------------------------
+    # 11.1: индикатор достоверности
+    # ---------------------------------------------------------------
+
+    def mark_unverified(self) -> None:
+        """Помечает ответ как требующий проверки: жёлтая рамка + бейдж."""
+        if self._verification_badge is None:
+            return
+        c = _theme_colors(self._dark)
+        self._verification_badge.show()
+        self.bubble.setStyleSheet(
+            "QFrame#_bubble {"
+            f" background-color: {c.bubble_bg};"
+            " border-radius: 10px;"
+            " padding: 12px 14px;"
+            f" border: 1px solid {c.warning};"
+            "}"
+        )
+
+    def clear_verification(self) -> None:
+        """Снимает пометку «требует проверки» (например, после уточнения)."""
+        if self._verification_badge is None:
+            return
+        c = _theme_colors(self._dark)
+        self._verification_badge.hide()
+        self.bubble.setStyleSheet(
+            "QFrame#_bubble {"
+            f" background-color: {c.bubble_bg};"
+            " border-radius: 10px;"
+            " padding: 12px 14px;"
+            f" border: 1px solid {c.bubble_border};"
+            "}"
+        )
+
+    def is_marked_unverified(self) -> bool:
+        """True, если бейдж «требует проверки» сейчас показан."""
+        return self._verification_badge is not None and not self._verification_badge.isHidden()
 
     def append_tool_call(self, name: str, arguments_json: str) -> ToolCallCard | None:
         """Добавляет карточку tool-call, возвращает её.

@@ -217,9 +217,18 @@ class AgentContext:
 
 if TYPE_CHECKING:
     from agents.protocols import MemoryServiceLike
+    from agents.verifier import VerifyResult
     from core.security import SecurityPolicy
 
 # --- System prompt ---------------------------------------------------------
+
+_CONFIDENCE_INSTRUCTION = """ДОСТОВЕРНОСТЬ ОТВЕТА:
+  • Не выдумывай имена файлов, функций, классов и путей — только из проекта.
+  • Если не уверен в факте и не можешь подтвердить его контекстом или
+    инструментами — начни фразу с «Я не уверен, но…».
+  • Утверждение без подтверждения помечай явно: «⚠️ не подтверждено: …».
+""".strip()
+
 
 _TOOL_USE_INSTRUCTION = """
 ВАЖНО: у тебя есть ИНСТРУМЕНТЫ (tools), доступные через API.
@@ -564,7 +573,7 @@ def _build_system_prompt(
     # итераций/бюджета и прогресс исследования уходят в хвост (`tail`): иначе
     # каждый шаг меняет НАЧАЛО system-промпта, и llama.cpp не может
     # переиспользовать KV-кэш общего префикса.
-    pre: list[str] = [base_prompt, _TOOL_USE_INSTRUCTION]
+    pre: list[str] = [base_prompt, _TOOL_USE_INSTRUCTION, _CONFIDENCE_INSTRUCTION]
 
     if research_mode:
         pre.append(_RESEARCH_PROTOCOL)
@@ -1928,13 +1937,19 @@ class AgentLoop:
         if ver.ok:
             return final_text
 
-        # Провал — одна регенерация.
+        # Провал — активный поиск, затем одна регенерация.
         logger.info(f"verifier: провал ({ver.summary()}); регенерация")
         if on_status:
-            await on_status(f"🔄 Проверка ответа: {ver.summary()} — переформулирую…")
+            await on_status(f"🔄 Проверка ответа: {ver.summary()} — уточняю контекст…")
 
         if split_thoughts and on_final_answer_started is not None and not final_started_emitted:
             await on_final_answer_started()
+
+        # [11.1] Active Retrieval: не регенерируем «вслепую», а сначала
+        # подтягиваем в промпт реальный код по спорным утверждениям.
+        retrieval_block = await _active_retrieval_block(context, ver, final_text=final_text)
+        if retrieval_block and on_status:
+            await on_status("🔎 Активный поиск: подтянул контекст для проверки утверждений…")
 
         regen_prompt = (
             "\n\nТвой предыдущий ответ НЕ прошёл верификацию.\n"
@@ -1945,6 +1960,8 @@ class AgentLoop:
             "  • Все имена классов/функций — из проекта.\n"
             "  • Если сомневаешься в факте — напиши «не подтверждено».\n"
         )
+        if retrieval_block:
+            regen_prompt += "\n" + retrieval_block + "\n"
         messages.append(ChatMessage(role="assistant", content=final_text))
         messages.append(ChatMessage(role="user", content=regen_prompt.strip()))
 
@@ -2049,3 +2066,118 @@ def _extract_known_symbols(project_map: str) -> set[str]:
     if not project_map:
         return set()
     return {m.group(1) for m in _CAMEL_RE.finditer(project_map)}
+
+
+# ---------------------------------------------------------------------------
+# 11.1: Active Retrieval — поиск контекста по спорным утверждениям
+# ---------------------------------------------------------------------------
+
+# Служебные слова, которые не несут смысла в поисковом запросе.
+_RETRIEVAL_STOPWORDS: frozenset[str] = frozenset(
+    {
+        "этот", "эта", "это", "эти", "такой", "такая", "такие", "который",
+        "которая", "которые", "чтобы", "потому", "поэтому", "также",
+        "если", "когда", "только", "через", "между", "после", "перед", "было",
+        "были", "будет", "есть", "нет", "для", "при", "над", "под", "или",
+        "как", "что", "чем", "тем", "его", "её", "их", "себя", "все",
+        "весь", "вся", "всё", "можно", "нужно", "должен", "может", "является",
+        "использует", "содержит", "отвечает", "вызывает", "зависит",
+        "инициализирует", "создаёт", "запускает", "проект", "проекта", "код",
+        "файл", "файла", "файлы", "класс", "класса", "функция", "функции",
+        "метод", "метода", "система", "системы", "данные", "данных",
+    }
+)
+
+_RETRIEVAL_WORD_RE = re.compile(r"[A-Za-zА-Яа-яЁё_][A-Za-zА-Яа-яЁё0-9_]{3,}")
+
+
+def _retrieval_query(ver: "VerifyResult", final_text: str, *, max_terms: int = 12) -> str:
+    """Собирает поисковый запрос из спорных фрагментов ответа.
+
+    Источники (в порядке убывания важности):
+      * ``unsupported_claims`` — предложения без доказательств (strict);
+      * предложения `final_text`, содержащие ``missing_paths``/``unknown_symbols``;
+      * сами имена символов и пути.
+    """
+    bits: list[str] = list(ver.unsupported_claims)
+    flags = {*ver.missing_paths, *ver.unknown_symbols}
+    if flags and final_text:
+        for sentence in re.split(r"(?<=[.!?\n])\s+", final_text):
+            if any(flag and flag in sentence for flag in flags):
+                bits.append(sentence[:200])
+                if len(bits) >= 8:
+                    break
+
+    seen: set[str] = set()
+    terms: list[str] = []
+
+    def add(term: str) -> bool:
+        low = term.lower().strip()
+        if not low or low in seen or len(low) < 3:
+            return len(terms) >= max_terms
+        seen.add(low)
+        terms.append(term.strip())
+        return len(terms) >= max_terms
+
+    # Пути и символы — самостоятельные термины (точные имена лучше словаря).
+    for flag in (*ver.missing_paths[:5], *ver.unknown_symbols[:8]):
+        if add(flag):
+            return " ".join(terms)
+
+    for bit in bits:
+        for word in _RETRIEVAL_WORD_RE.findall(bit):
+            low = word.lower()
+            if low in _RETRIEVAL_STOPWORDS:
+                continue
+            if add(word):
+                return " ".join(terms)
+    return " ".join(terms)
+
+
+async def _active_retrieval_block(
+    context: AgentContext,
+    ver: "VerifyResult",
+    *,
+    final_text: str,
+    max_snippets: int = 4,
+    snippet_chars: int = 400,
+) -> str:
+    """Подтягивает в промпт реальный код по спорным утверждениям (11.1).
+
+    Использует `context.vector_store` (если он есть). RAG-выдача оформляется
+    компактным блоком для регенерации: путь + диапазон строк + начало чанка.
+    Любая ошибка поиска не должна ронять прогон — возвращаем пустую строку.
+    """
+    if context.vector_store is None:
+        return ""
+    query = _retrieval_query(ver, final_text)
+    if not query:
+        return ""
+
+    try:
+        results = await context.vector_store.search(query, n_results=max_snippets)
+    except Exception:
+        logger.debug("11.1 active retrieval: поиск упал — пропускаю", exc_info=True)
+        return ""
+    if not results:
+        return ""
+
+    lines = [
+        "АКТИВНЫЙ ПОИСК ПО ПРОЕКТУ (фрагменты, найденные по спорным утверждениям):",
+    ]
+    for res in results:
+        chunk = getattr(res, "chunk", None)
+        content = (getattr(chunk, "content", "") or "").strip()
+        if not content:
+            continue
+        file_path = getattr(chunk, "file_path", "") or getattr(res, "file_path", "")
+        start = getattr(chunk, "start_line", 0)
+        end = getattr(chunk, "end_line", 0)
+        snippet = content[:snippet_chars]
+        if len(content) > snippet_chars:
+            snippet += " …"
+        lines.append(f"📄 {file_path}:{start}-{end}\n{snippet}")
+    if len(lines) == 1:
+        return ""
+    lines.append("Опирайся на эти фрагменты, чтобы подтвердить или исправить утверждения.")
+    return "\n\n".join(lines)

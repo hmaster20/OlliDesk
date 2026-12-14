@@ -78,6 +78,7 @@ from ui.chat.message_item import (
     ChatHypothesisItem,
     ChatMessageItem,
     ChatSourcesItem,
+    needs_verification,
 )
 from ui.chat.ollama_models import OllamaModelsMixin
 from ui.chat.research import ResearchMixin
@@ -370,6 +371,8 @@ class ChatPanel(QWidget, BackendsMixin, ResearchMixin, OllamaModelsMixin):
         )
         self.scroll_layout.insertWidget(self.scroll_layout.count() - 1, widget)
         self._update_bubble_width(widget)
+        if role == "assistant" and needs_verification(content):
+            widget.mark_unverified()
         QTimer.singleShot(0, self._scroll_to_bottom)
         if not getattr(self, "_suppress_collapse", False):
             self._maybe_collapse_old_messages()
@@ -414,6 +417,8 @@ class ChatPanel(QWidget, BackendsMixin, ResearchMixin, OllamaModelsMixin):
                 if queue:
                     card = queue.pop(0)
                     card.set_result(part.content, part.is_error)
+        if needs_verification(msg.content):
+            widget.mark_unverified()
         return widget
 
     def _ensure_assistant_widget(self) -> ChatMessageItem:
@@ -3096,6 +3101,11 @@ class ChatPanel(QWidget, BackendsMixin, ResearchMixin, OllamaModelsMixin):
                 if self._should_show_passport(summary):
                     self._show_research_passport(summary)
 
+            # [11.1] Финальный текст research-прогона тоже может содержать
+            # неподтверждённые утверждения.
+            if self._last_assistant_widget is not None and needs_verification(final_text):
+                self._last_assistant_widget.mark_unverified()
+
             if final_text and self._session_id:
                 assistant_message = self._build_assistant_message(fallback_text=final_text)
                 self._messages.append(assistant_message)
@@ -3117,6 +3127,11 @@ class ChatPanel(QWidget, BackendsMixin, ResearchMixin, OllamaModelsMixin):
             if self._session_id:
                 self.session_store.save_message(self._session_id, assistant_message)
             self._show_activity("✅ Готово")
+        # [11.1] Ответ с неподтверждёнными утверждениями — визуальная пометка.
+        if self._last_assistant_widget is not None and needs_verification(
+            result or self._current_assistant_text
+        ):
+            self._last_assistant_widget.mark_unverified()
         # Паспорт в Agent/Plan — если есть evidence.
         if (
             self._last_research_summary is not None
