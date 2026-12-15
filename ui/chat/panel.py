@@ -98,7 +98,7 @@ from ui.mode_presets import (
     normalize_mode,
     preset_for_mode,
 )
-from ui.theme import get_colors
+from ui.theme import SPACE, get_colors
 from ui.widgets.auto_scroll import AutoScrollArea
 from ui.widgets.collapsed_placeholder import CollapsedPlaceholder
 from ui.widgets.command_completer import CommandCompleter
@@ -161,6 +161,13 @@ _RESTORE_BATCH = 40
 # Сворачиваем с запасом: следующий раз — только когда снова наберётся
 # _MAX_VISIBLE_MESSAGE_WIDGETS + _COLLAPSE_BUFFER.
 _COLLAPSE_BUFFER = 20
+
+# 13.2: потолок ширины пузыря — на 4K длинные строки иначе растягиваются
+# почти на всю ширину и читаются хуже.
+_MAX_BUBBLE_WIDTH = 900
+
+# 13.2: единая высота кнопок композера (📎/▶/■/▶▶).
+_COMPOSER_BUTTON_HEIGHT = 40
 
 # Явное описание режимов для тултипов селектора: что включено и почему.
 # 12.3: Plan убран из UI; порядок совпадает с `MODE_UI_ORDER` (chat, agent).
@@ -868,7 +875,8 @@ class ChatPanel(QWidget, BackendsMixin, ResearchMixin, OllamaModelsMixin):
         ratios = {"user": 0.80, "assistant": 0.95, "tool": 0.90, "system": 0.90}
 
         def apply_policy(bubble, role: str):
-            max_width = int(scroll_width * ratios.get(role, 0.90))
+            ratio = ratios.get(role, 0.90)
+            max_width = min(int(scroll_width * ratio), _MAX_BUBBLE_WIDTH)
             bubble.setMaximumWidth(max_width)
             bubble.setMinimumWidth(0)
             bubble.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Minimum)
@@ -912,9 +920,13 @@ class ChatPanel(QWidget, BackendsMixin, ResearchMixin, OllamaModelsMixin):
 
     def _setup_ui(self):
         layout = QVBoxLayout(self)
-        layout.setContentsMargins(0, 0, 0, 0)
+        # 13.2: внешние отступы и вертикальный ритм — из токенов, не 0.
+        layout.setContentsMargins(SPACE.md, SPACE.sm, SPACE.md, SPACE.sm)
+        layout.setSpacing(SPACE.sm)
 
         top_bar = QHBoxLayout()
+        top_bar.setContentsMargins(0, 0, 0, 0)
+        top_bar.setSpacing(SPACE.sm)
 
         # [9.2] Кнопка «📁» — переключатель дерева проекта.
         self.project_tree_btn = QPushButton("📁")
@@ -1091,7 +1103,6 @@ class ChatPanel(QWidget, BackendsMixin, ResearchMixin, OllamaModelsMixin):
             " QPushButton:hover { background: #555; border-radius: 4px; }"
         )
         self.gear_btn.clicked.connect(self._toggle_agent_panel)
-        top_bar.addWidget(self.gear_btn)
 
         top_bar.addStretch()
 
@@ -1138,7 +1149,10 @@ class ChatPanel(QWidget, BackendsMixin, ResearchMixin, OllamaModelsMixin):
             f"font-size: 12px; color: {colors.text_muted}; padding: 4px 8px;"
             f" background: {colors.surface_alt}; border-radius: 4px;"
         )
-        self.status_label.setWordWrap(True)
+        # 13.2: одна строка фиксированной высоты — композер не прыгает,
+        # полный текст доступен в тултипе (см. `_set_activity_state`).
+        self.status_label.setWordWrap(False)
+        self.status_label.setFixedHeight(26)
         layout.addWidget(self.status_label)
 
         # 2.5: «живая» лента событий.
@@ -1153,9 +1167,11 @@ class ChatPanel(QWidget, BackendsMixin, ResearchMixin, OllamaModelsMixin):
             f" background: {colors.surface_alt}; color: {colors.text};"
         )
         composer_bar = QHBoxLayout()
-        composer_bar.setContentsMargins(0, 2, 0, 2)
-        composer_bar.setSpacing(6)
+        composer_bar.setContentsMargins(0, 0, 0, 0)
+        composer_bar.setSpacing(SPACE.sm)
         composer_bar.addWidget(self.mode_combo)
+        # 13.2: ⚙ рядом с режимом — настройки визуально принадлежат ему.
+        composer_bar.addWidget(self.gear_btn)
         for toggle in self._chat_toggles:
             composer_bar.addWidget(toggle)
         composer_bar.addStretch()
@@ -1170,6 +1186,8 @@ class ChatPanel(QWidget, BackendsMixin, ResearchMixin, OllamaModelsMixin):
         layout.addLayout(composer_bar)
 
         input_layout = QHBoxLayout()
+        input_layout.setContentsMargins(0, 0, 0, 0)
+        input_layout.setSpacing(SPACE.sm)
 
         self.input_edit = QTextEdit()
         self.input_edit.setPlaceholderText(DEFAULT_PLACEHOLDER)
@@ -1204,7 +1222,8 @@ class ChatPanel(QWidget, BackendsMixin, ResearchMixin, OllamaModelsMixin):
             " border-radius: 4px; }"
         )
         self.attach_btn.clicked.connect(self._on_attach_clicked)
-        input_layout.addWidget(self.attach_btn)
+        self.attach_btn.setFixedHeight(_COMPOSER_BUTTON_HEIGHT)
+        input_layout.addWidget(self.attach_btn, alignment=Qt.AlignmentFlag.AlignBottom)
 
         # Кнопка «Продолжить» показывается только при исчерпании лимита
         # итераций (см. _on_iteration_limit_exceeded / _continue_after_limit).
@@ -1219,7 +1238,8 @@ class ChatPanel(QWidget, BackendsMixin, ResearchMixin, OllamaModelsMixin):
         )
         self.continue_btn.setVisible(False)
         self.continue_btn.clicked.connect(self._continue_after_limit)
-        input_layout.addWidget(self.continue_btn)
+        self.continue_btn.setFixedHeight(_COMPOSER_BUTTON_HEIGHT)
+        input_layout.addWidget(self.continue_btn, alignment=Qt.AlignmentFlag.AlignBottom)
 
         self.continue_unlimited_btn = QPushButton("▶▶ До результата")
         self.continue_unlimited_btn.setToolTip(
@@ -1231,7 +1251,8 @@ class ChatPanel(QWidget, BackendsMixin, ResearchMixin, OllamaModelsMixin):
         )
         self.continue_unlimited_btn.setVisible(False)
         self.continue_unlimited_btn.clicked.connect(self._continue_unlimited)
-        input_layout.addWidget(self.continue_unlimited_btn)
+        self.continue_unlimited_btn.setFixedHeight(_COMPOSER_BUTTON_HEIGHT)
+        input_layout.addWidget(self.continue_unlimited_btn, alignment=Qt.AlignmentFlag.AlignBottom)
 
         self.send_btn = QPushButton("▶ Отправить")
         self.send_btn.setStyleSheet(
@@ -1239,7 +1260,8 @@ class ChatPanel(QWidget, BackendsMixin, ResearchMixin, OllamaModelsMixin):
             " color: white; border: none; border-radius: 4px;"
         )
         self.send_btn.clicked.connect(self._toggle_send_stop)
-        input_layout.addWidget(self.send_btn)
+        self.send_btn.setFixedHeight(_COMPOSER_BUTTON_HEIGHT)
+        input_layout.addWidget(self.send_btn, alignment=Qt.AlignmentFlag.AlignBottom)
 
         layout.addLayout(input_layout)
 
@@ -3067,6 +3089,7 @@ class ChatPanel(QWidget, BackendsMixin, ResearchMixin, OllamaModelsMixin):
         full = f"{icon} {label} {detail}".strip() if detail else f"{icon} {label}"
         self._activity_state = state
         self.status_label.setText(full)
+        self.status_label.setToolTip(full)
         if self._dashboard is not None:
             self._dashboard.set_activity_state(state)
 

@@ -64,6 +64,7 @@ from ui.indexing_controller import IndexingController
 from ui.menus import AppMenuBar
 from ui.mode_presets import normalize_mode
 from ui.ollama_controller import OllamaController
+from ui.theme import SPACE
 from ui.widgets.command_palette import CommandPalette
 from ui.widgets.sessions_sidebar import SessionsSidebar
 from ui.widgets.status_dashboard import StatusDashboard
@@ -192,7 +193,8 @@ class MainWindow(QMainWindow):
         self.setCentralWidget(central_widget)
 
         layout = QHBoxLayout(central_widget)
-        layout.setContentsMargins(0, 0, 0, 0)
+        # 13.2: небольшие внешние отступы — контент не прилипает к стенкам окна.
+        layout.setContentsMargins(SPACE.sm, SPACE.sm, SPACE.sm, SPACE.sm)
         layout.setSpacing(0)
 
         # Основной сплиттер: [сайдбар сессий | центр | каталог]
@@ -276,21 +278,24 @@ class MainWindow(QMainWindow):
         """
         panel = QWidget()
         layout = QVBoxLayout(panel)
-        layout.setContentsMargins(0, 0, 0, 0)
+        layout.setContentsMargins(SPACE.md, 0, SPACE.md, SPACE.md)
+        layout.setSpacing(SPACE.xs)
 
         # Заголовок: иконка + имя проекта + текущая ветка/тег Git
         header_layout = QHBoxLayout()
+        header_layout.setContentsMargins(0, SPACE.sm, 0, SPACE.sm)
+        header_layout.setSpacing(SPACE.sm)
         self.project_icon_label = QLabel("📁")
-        self.project_icon_label.setStyleSheet("font-size: 16px; padding: 8px 0 4px 10px;")
+        self.project_icon_label.setStyleSheet("font-size: 16px;")
         header_layout.addWidget(self.project_icon_label)
 
         self.project_title_label = QLabel("Каталог")
-        self.project_title_label.setStyleSheet("font-size: 14px; font-weight: bold; padding: 8px 10px 4px 0;")
+        self.project_title_label.setStyleSheet("font-size: 14px; font-weight: bold;")
         header_layout.addWidget(self.project_title_label)
 
         self.branch_label = QLabel("")
         self.branch_label.setToolTip("Текущая ветка / тег Git")
-        self.branch_label.setStyleSheet("font-size: 12px; padding: 8px 10px 4px 0;")
+        self.branch_label.setStyleSheet("font-size: 12px;")
         header_layout.addWidget(self.branch_label)
 
         header_layout.addStretch()
@@ -298,7 +303,7 @@ class MainWindow(QMainWindow):
 
         # Кнопка Reindex наверху
         self.reindex_btn = QPushButton("🔄 Переиндексировать")
-        self.reindex_btn.setStyleSheet("font-size: 13px; padding: 8px; margin: 4px 10px;")
+        self.reindex_btn.setStyleSheet("font-size: 13px; padding: 6px 8px;")
         self.reindex_btn.clicked.connect(self._reindex_project)
         self.reindex_btn.setVisible(False)
         layout.addWidget(self.reindex_btn)
@@ -313,12 +318,12 @@ class MainWindow(QMainWindow):
         self.index_progress.setRange(0, 100)
         self.index_progress.setValue(0)
         self.index_progress.setVisible(False)
-        self.index_progress.setStyleSheet("font-size: 12px; padding: 2px; margin: 4px 10px;")
+        self.index_progress.setStyleSheet("font-size: 12px; padding: 2px;")
         layout.addWidget(self.index_progress)
 
         # Статус индексации
         self.index_status_label = QLabel("")
-        self.index_status_label.setStyleSheet("font-size: 12px; padding: 0 10px;")
+        self.index_status_label.setStyleSheet("font-size: 12px;")
         self.index_status_label.setVisible(False)
         layout.addWidget(self.index_status_label)
 
