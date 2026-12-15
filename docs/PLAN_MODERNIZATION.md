@@ -1292,10 +1292,11 @@ _detect_and_load_slm`; `set_project_root → QTimer(1500, _ensure_orchestrator)`
       `View → Палитра команд…`; `setMinimumSize 1024×680`, `setChildrenCollapsible(False)`,
       минимальные ширины панелей, ручка сплиттера 4 px; убран parenting-хак `clear_btn`.
       Тест: `tests/ui/test_stage13_correctness.py`.
-- [ ] **Этап 2 — Раскладка и отступы (P2):** единый левый край `top_bar`/`composer_bar`/
+- [x] **Этап 2 — Раскладка и отступы (P2):** единый левый край `top_bar`/`composer_bar`/
       `input_layout`; кнопки композера не растягиваются на 100 px (`Qt.AlignBottom`,
       фикс. высота); режим+⚙ рядом; потолок ширины пузыря; `status_label` max-height и
       единый стиль со статус-баром; header каталога — токены.
+      Тест: `tests/ui/test_stage13_layout.py`.
 - [ ] **Этап 3 — Дизайн-система (P2/P3):** `setProperty("class","primary"/"danger"/"flat")`
       вместо inline CTA/hover; глобальные `QScrollArea`/`QToolButton`/`QTextBrowser`/
       `QMenu::indicator`/`QComboBox`/`QHeaderView`; убрать дубли палитр

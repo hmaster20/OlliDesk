@@ -925,7 +925,8 @@ uv run pytest --cov=agents --cov=core --cov=fs --cov=state --cov=tools --cov=ui 
   `test_agent_thread_cancel.py` (2.3), `test_download_threads.py` (2.3),
   `test_indexing_generation.py` (2.3), `test_indexing_process.py` (2.3-мин),
   `test_index_schema_version.py` (11.3), `test_task_manager.py` (2.3),
-  `test_intent_router_panel.py` (4.7.I).
+  `test_intent_router_panel.py` (4.7.I), `test_stage13_correctness.py` (13.1),
+  `test_stage13_layout.py` (13.2).
 - **tests/bench:** `test_coding_bench.py` (10.5).
 
 Новый код без теста — неоконченная работа; особенно для `Orchestrator`, `ModelPool`,
@@ -1172,3 +1173,8 @@ uv run pytest --cov=agents --cov=core --cov=fs --cov=state --cov=tools --cov=ui 
     смены темы не остаётся inline-цветов прошлой темы. Рамку `input_edit` задаёт
     глобальный `QTextEdit:focus`, inline оставлен только размер шрифта. Палитра команд —
     реальный `View → Палитра команд…` с `Ctrl+Shift+P` (не невидимый shortcut).
+48. **Раскладка 13.2.** Внешние отступы корневого layout и панели чата — из
+    `ui.theme.SPACE`; кнопки композера имеют фиксированную высоту и выравниваются
+    по низу; `mode_combo` и ⚙ находятся в одной строке. Ширина пузыря ограничена
+    `_MAX_BUBBLE_WIDTH = 900`, `status_label` — одна строка фиксированной высоты
+    с полным текстом в тултипе. Заголовок каталога использует токены отступов.
