@@ -31,6 +31,7 @@ from PySide6.QtWidgets import (
 
 from core.config import AppConfig, SLMModelInfo, save_config
 from ui.state.async_resource import AsyncResource
+from ui.theme import SEMANTIC as _C
 
 
 class PipelineSelectors(QWidget):
@@ -68,7 +69,7 @@ class PipelineSelectors(QWidget):
 
         # Индикатор состояния.
         self._state_icon = QLabel("💤")
-        self._state_icon.setStyleSheet("font-size: 12px; color: #888;")
+        self._state_icon.setProperty("class", "muted-small")
         self._state_icon.setToolTip("Состояние двухмодельного пайплайна")
         layout.addWidget(self._state_icon)
 
@@ -88,7 +89,7 @@ class PipelineSelectors(QWidget):
 
         # Planner.
         self._planner_lbl = QLabel("P:")
-        self._planner_lbl.setStyleSheet("color: #888; font-size: 11px;")
+        self._planner_lbl.setProperty("class", "muted-small")
         self._planner_lbl.setToolTip("Planner: GPU, classify/plan/critique (3B/1.5B)")
         layout.addWidget(self._planner_lbl)
         self.planner_combo = QComboBox()
@@ -100,7 +101,7 @@ class PipelineSelectors(QWidget):
 
         # Analyst.
         self._analyst_lbl = QLabel("A:")
-        self._analyst_lbl.setStyleSheet("color: #888; font-size: 11px;")
+        self._analyst_lbl.setProperty("class", "muted-small")
         self._analyst_lbl.setToolTip("Analyst: CPU, synthesis/regen (7B/14B)")
         layout.addWidget(self._analyst_lbl)
         self.analyst_combo = QComboBox()
@@ -336,7 +337,7 @@ class PipelineSelectors(QWidget):
         from agents.download_slm import is_model_installed
 
         is_dev = self._active_profile_id == "development"
-        accent = QColor("#d4a373")
+        accent = QColor(_C.accent)
 
         # Собираем целевой список.
         target: list[tuple[str, str, str]] = [("", "(автовыбор)", "")]
@@ -612,17 +613,20 @@ class PipelineSelectors(QWidget):
     # Состояние пайплайна (из ChatPanel._update_pipeline_status)
     # ------------------------------------------------------------------
 
-    def set_state(self, icon: str, text: str, tooltip: str = "", color: str = "#888") -> None:
+    def set_state(
+        self, icon: str, text: str, tooltip: str = "", color: str | None = None
+    ) -> None:
         """Обновляет индикатор состояния пайплайна.
 
         Args:
             icon: «💤», «⏳», «⏸», «⚡», «⚠️».
             text: Краткое описание (для заголовка).
             tooltip: Подробности (planner/analyst device, n_ctx и т.п.).
-            color: Цвет иконки (CSS-color).
+            color: Цвет иконки (CSS-color); по умолчанию — токен активной темы.
         """
         self._state_icon.setText(icon)
-        self._state_icon.setStyleSheet(f"font-size: 12px; color: {color};")
+        # 13.3: цвет берётся из токена в момент вызова, а не на импорте модуля.
+        self._state_icon.setStyleSheet(f"font-size: 12px; color: {color or _C.muted};")
         full = f"{text}\n{tooltip}" if tooltip else text
         self._state_icon.setToolTip(full)
 

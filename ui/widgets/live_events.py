@@ -37,6 +37,7 @@ from PySide6.QtWidgets import (
 
 from core.event_bus import subscribe
 from core.events import EventKind
+from ui.theme import SEMANTIC as _C
 
 # События, которые «важны всегда» (не зависят от чекбокса).
 # Остальные log-события — только если level >= WARNING.
@@ -59,19 +60,6 @@ _PREVIEW_CHARS = 90
 # Сколько «сырых» событий храним для перерисовки при смене фильтра.
 # Ограничение — чтобы при долгой сессии память не росла бесконечно.
 _MAX_STORED_EVENTS = 2000
-
-# Цвета по уровню/виду (в стиле «серого лога»).
-_C_OK = "#98c379"
-_C_WARN = "#e5c07b"
-_C_INFO = "#d4a373"
-_C_LOG_INFO = "#888"
-_C_LOG_WARNING = "#e5c07b"
-_C_LOG_ERROR = "#e06c75"
-_C_TOOL = "#7a9ac8"
-_C_RAG = "#9a9ac8"
-_C_SLM = "#c8a878"
-_C_BUDGET = "#e5c07b"
-_C_OTHER = "#a8a8b8"
 
 # 2.5: фильтр по домену — первый сегмент `kind` до точки.
 # Порядок важен для UX: «все» первым, остальные — по алфавиту.
@@ -167,15 +155,8 @@ class LiveEventsPanel(QWidget):
 
     def _build_ui(self) -> None:
         container = QFrame(self)
-        container.setObjectName("_live_events")
-        container.setStyleSheet(
-            "QFrame#_live_events {"
-            " background: rgba(120, 120, 140, 0.04);"
-            " border: 1px solid #2f2f3c;"
-            " border-radius: 6px;"
-            " padding: 4px 8px;"
-            "}"
-        )
+        # 13.3: оформление контейнера — QSS-класс из единой темы.
+        container.setProperty("class", "chrome-container")
         outer = QVBoxLayout(self)
         outer.setContentsMargins(0, 2, 0, 2)
         outer.addWidget(container)
@@ -190,7 +171,7 @@ class LiveEventsPanel(QWidget):
 
         self._header_label = _ClickableLabel()
         self._header_label.setTextFormat(Qt.TextFormat.RichText)
-        self._header_label.setStyleSheet("font-size: 11px;")
+        self._header_label.setProperty("class", "muted-small")
         self._header_label.setCursor(Qt.CursorShape.PointingHandCursor)
         self._header_label.setToolTip(
             "Живая лента системных событий (RAG-поиск, вызовы инструментов, "
@@ -200,7 +181,7 @@ class LiveEventsPanel(QWidget):
         header.addWidget(self._header_label, stretch=1)
 
         self._domain_combo = QComboBox()
-        self._domain_combo.setStyleSheet("font-size: 11px; color: #888;")
+        self._domain_combo.setProperty("class", "muted-small")
         self._domain_combo.setToolTip("Фильтр по домену события (tool, llm, rag, budget, …).")
         for key, label in _DOMAIN_FILTERS:
             self._domain_combo.addItem(label, key)
@@ -208,7 +189,7 @@ class LiveEventsPanel(QWidget):
         header.addWidget(self._domain_combo)
 
         self._important_check = QCheckBox("Только важное")
-        self._important_check.setStyleSheet("font-size: 11px; color: #888;")
+        self._important_check.setProperty("class", "muted-small")
         self._important_check.setToolTip(
             "Скрыть INFO-логи. Показывать только WARNING/ERROR/CRITICAL и ошибки инструментов."
         )
@@ -218,24 +199,14 @@ class LiveEventsPanel(QWidget):
         self._clear_btn = QPushButton("Очистить")
         self._clear_btn.setCursor(Qt.CursorShape.PointingHandCursor)
         self._clear_btn.setFocusPolicy(Qt.FocusPolicy.NoFocus)
-        self._clear_btn.setStyleSheet(
-            "QPushButton { background: transparent; border: none;"
-            " color: #6ba3d6; font-size: 11px; padding: 0 6px; }"
-            " QPushButton:hover { color: #8bc0f0; text-decoration: underline; }"
-        )
+        self._clear_btn.setProperty("class", "link")
         self._clear_btn.clicked.connect(self.clear)
         header.addWidget(self._clear_btn)
 
         self._toggle_btn = QPushButton("▼ Развернуть")
         self._toggle_btn.setCursor(Qt.CursorShape.PointingHandCursor)
         self._toggle_btn.setFocusPolicy(Qt.FocusPolicy.NoFocus)
-        self._toggle_btn.setStyleSheet(
-            "QPushButton { background: transparent; border: 1px solid #444;"
-            " border-radius: 10px; color: #aaa; font-size: 11px;"
-            " padding: 2px 10px; }"
-            " QPushButton:hover { background: rgba(128,128,128,0.15);"
-            " color: #fff; }"
-        )
+        self._toggle_btn.setProperty("class", "pill-toggle")
         self._toggle_btn.clicked.connect(self._toggle_body)
         header.addWidget(self._toggle_btn)
 
@@ -248,13 +219,7 @@ class LiveEventsPanel(QWidget):
         self._body.setVerticalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAsNeeded)
         self._body.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
         self._body.setMaximumHeight(_BODY_MAX_HEIGHT)
-        self._body.setStyleSheet(
-            "QTextBrowser {"
-            " background: transparent; border: none; color: #9a9a9a;"
-            " font-family: 'Consolas','Cascadia Mono',monospace;"
-            " font-size: 11px; padding: 2px 0;"
-            "}"
-        )
+        self._body.setProperty("class", "transparent")
         self._body.setVisible(False)
         body.addWidget(self._body)
 
@@ -393,7 +358,7 @@ class LiveEventsPanel(QWidget):
         cursor = self._body.textCursor()
         cursor.movePosition(QTextCursor.MoveOperation.End)
         self._body.setTextCursor(cursor)
-        prefix = f'<span style="color:#555;">{ts} </span>' if ts else ""
+        prefix = f'<span style="color:{_C.muted};">{ts} </span>' if ts else ""
         self._body.insertHtml(f'{prefix}<span style="color:{color};">{safe}</span>')
         cursor = self._body.textCursor()
         cursor.movePosition(QTextCursor.MoveOperation.End)
@@ -409,54 +374,54 @@ class LiveEventsPanel(QWidget):
         if kind == EventKind.LOG.value:
             level = str(payload.get("level", "INFO"))
             color = {
-                "DEBUG": _C_LOG_INFO,
-                "INFO": _C_LOG_INFO,
-                "WARNING": _C_LOG_WARNING,
-                "ERROR": _C_LOG_ERROR,
-                "CRITICAL": _C_LOG_ERROR,
-            }.get(level, _C_LOG_INFO)
+                "DEBUG": _C.muted,
+                "INFO": _C.muted,
+                "WARNING": _C.warning,
+                "ERROR": _C.danger,
+                "CRITICAL": _C.danger,
+            }.get(level, _C.muted)
             source = str(payload.get("source", ""))
             msg = str(payload.get("message", ""))
             label = f"[{level}] " + (f"{source} — " if source else "") + msg
             return label, color
 
         if kind == EventKind.TOOL_STARTED.value:
-            return f"🔧 {payload.get('name', '?')}({payload.get('args_hash', '')})", _C_TOOL
+            return f"🔧 {payload.get('name', '?')}({payload.get('args_hash', '')})", _C.tool
         if kind == EventKind.TOOL_FINISHED.value:
             ok = "✓" if not payload.get("is_error") else "✗"
             dur = payload.get("duration_ms", 0)
-            return f"   {ok} {payload.get('name', '?')} ({dur} ms)", _C_TOOL
+            return f"   {ok} {payload.get('name', '?')} ({dur} ms)", _C.tool
         if kind == EventKind.TOOL_ERROR.value:
-            return f"   ✗ ошибка: {payload.get('name', '?')}", _C_LOG_ERROR
+            return f"   ✗ ошибка: {payload.get('name', '?')}", _C.danger
 
         if kind == EventKind.RAG_SEARCH_STARTED.value:
-            return f"🔍 RAG: «{payload.get('query', '')}»", _C_RAG
+            return f"🔍 RAG: «{payload.get('query', '')}»", _C.rag
         if kind == EventKind.RAG_SEARCH_FOUND.value:
             dur = payload.get("duration_ms", 0)
-            return f"   ↳ {payload.get('n_results', 0)} чанков ({dur} ms)", _C_RAG
+            return f"   ↳ {payload.get('n_results', 0)} чанков ({dur} ms)", _C.rag
         if kind == EventKind.RAG_SEARCH_EMPTY.value:
-            return f"   ↳ пусто ({payload.get('duration_ms', 0)} ms)", _C_RAG
+            return f"   ↳ пусто ({payload.get('duration_ms', 0)} ms)", _C.rag
 
         if kind == EventKind.SLM_LOADING.value:
-            return f"⏳ SLM: {payload.get('model_id', '?')}", _C_SLM
+            return f"⏳ SLM: {payload.get('model_id', '?')}", _C.slm
         if kind == EventKind.SLM_LOADED.value:
-            return f"✅ SLM загружена ({payload.get('load_ms', 0)} ms)", _C_SLM
+            return f"✅ SLM загружена ({payload.get('load_ms', 0)} ms)", _C.slm
         if kind == EventKind.SLM_FAILED.value:
-            return f"❌ SLM: {payload.get('error', '')[:80]}", _C_LOG_ERROR
+            return f"❌ SLM: {payload.get('error', '')[:80]}", _C.danger
 
         if kind == EventKind.INDEX_STARTED.value:
-            return f"📁 Индексация: {payload.get('total_files', 0)} файлов", _C_OTHER
+            return f"📁 Индексация: {payload.get('total_files', 0)} файлов", _C.other
         if kind == EventKind.INDEX_FINISHED.value:
             dur = payload.get("duration_ms", 0)
-            return f"✅ Индексация завершена ({dur} ms)", _C_OTHER
+            return f"✅ Индексация завершена ({dur} ms)", _C.other
 
         if kind == EventKind.LLM_REQUEST_SENT.value:
-            return f"🧠 → {payload.get('model', '?')}", _C_OTHER
+            return f"🧠 → {payload.get('model', '?')}", _C.other
         if kind == EventKind.LLM_FIRST_TOKEN.value:
-            return f"⚡ TTFT: {payload.get('ttft_ms', 0)} ms", _C_OTHER
+            return f"⚡ TTFT: {payload.get('ttft_ms', 0)} ms", _C.other
         if kind == EventKind.LLM_GENERATION_DONE.value:
             tps = payload.get("tokens_per_sec", 0)
-            return f"✅ Готово ({tps:.1f} tok/s)", _C_OTHER
+            return f"✅ Готово ({tps:.1f} tok/s)", _C.other
 
         # --- 2.5 + 2.10: бюджет и завершение агента ---
         if kind == EventKind.BUDGET_WARNING.value:
@@ -464,12 +429,12 @@ class LiveEventsPanel(QWidget):
                 f"⚠️ Бюджет: {payload.get('iterations', 0)}/{payload.get('iterations_limit', 0)} ит., "
                 f"{payload.get('tokens', 0)}/{payload.get('tokens_limit', 0)} tok, "
                 f"{payload.get('time_s', 0):.0f}с"
-            ), _C_BUDGET
+            ), _C.warning
         if kind == EventKind.BUDGET_EXCEEDED.value:
             return (
                 f"⛔ Бюджет исчерпан: {payload.get('iterations', 0)} ит., "
                 f"{payload.get('tokens', 0)} tok, {payload.get('time_s', 0):.0f}с"
-            ), _C_LOG_ERROR
+            ), _C.danger
         if kind == EventKind.AGENT_FINISHED.value:
             reason = str(payload.get("finish_reason") or "?")
             iterations = payload.get("iterations", 0)
@@ -481,91 +446,91 @@ class LiveEventsPanel(QWidget):
                 "user_cancel": "⏹",
             }.get(reason, "•")
             color = {
-                "stop": _C_OTHER,
-                "length": _C_BUDGET,
-                "budget.exceeded": _C_LOG_ERROR,
-                "user_cancel": _C_OTHER,
-            }.get(reason, _C_OTHER)
+                "stop": _C.other,
+                "length": _C.warning,
+                "budget.exceeded": _C.danger,
+                "user_cancel": _C.other,
+            }.get(reason, _C.other)
             return (f"{icon} Прогон завершён: {reason} ({iterations} ит., {elapsed:.0f}с)"), color
 
         if kind == EventKind.MEMORY_RECALLED.value:
             n = payload.get("n_results", 0)
             q = str(payload.get("query", ""))[:80]
-            return f"🧠 Память: {n} рефлексий по «{q}»", _C_OTHER
+            return f"🧠 Память: {n} рефлексий по «{q}»", _C.other
         if kind == EventKind.MEMORY_REMEMBERED.value:
             task = payload.get("task_type", "?")
             outcome = payload.get("outcome", "?")
             mid = payload.get("id", "?")
-            return f"🧠 Память: записано #{mid} ({task}/{outcome})", _C_OTHER
+            return f"🧠 Память: записано #{mid} ({task}/{outcome})", _C.other
 
         if kind == EventKind.POLICY_OVERRIDE.value:
             tool = payload.get("tool", "?")
             policy = payload.get("policy", "?")
             scope = payload.get("scope", "?")
-            return f"🔒 {tool}: {policy} ({scope})", _C_OTHER
+            return f"🔒 {tool}: {policy} ({scope})", _C.other
 
         if kind == EventKind.SEARCH_PROVIDER_USED.value:
             provider = payload.get("provider", "?")
             n = payload.get("n_results", 0)
             dur = payload.get("duration_ms", 0)
-            return f"🔍 search via {provider} ({n} результатов, {dur} ms)", _C_OTHER
+            return f"🔍 search via {provider} ({n} результатов, {dur} ms)", _C.other
         if kind == EventKind.SEARCH_CHAIN_EXHAUSTED.value:
             attempted = payload.get("attempted") or []
             return (
                 f"🔍 search: все провайдеры упали ({', '.join(str(a) for a in attempted)})",
-                _C_LOG_ERROR,
+                _C.danger,
             )
 
         # 2.12: inbox.
         if kind == EventKind.INBOX_ENQUEUED.value:
             iid = str(payload.get("id", ""))[:8]
             mode = payload.get("mode", "?")
-            return f"📥 inbox.enqueued: {iid}… ({mode})", _C_OTHER
+            return f"📥 inbox.enqueued: {iid}… ({mode})", _C.other
         if kind == EventKind.INBOX_DELIVERED.value:
             iid = str(payload.get("id", ""))[:8]
-            return f"📥 inbox.delivered: {iid}…", _C_OK
+            return f"📥 inbox.delivered: {iid}…", _C.ok
         if kind == EventKind.INBOX_FAILED.value:
             iid = str(payload.get("id", ""))[:8]
             err = str(payload.get("error", ""))[:80]
-            return f"📥 inbox.failed: {iid}… — {err}", _C_LOG_ERROR
+            return f"📥 inbox.failed: {iid}… — {err}", _C.danger
 
         # 9.3.1: HF search.
         if kind == EventKind.HF_SEARCH_STARTED.value:
             q = str(payload.get("query", ""))[:60]
             f = payload.get("filter", "?")
-            return f"🔎 hf.search: {q!r} (filter={f})", _C_OTHER
+            return f"🔎 hf.search: {q!r} (filter={f})", _C.other
         if kind == EventKind.HF_SEARCH_FOUND.value:
             n = payload.get("n_results", 0)
             dur = payload.get("duration_ms", 0)
-            return f"🔎 hf.search: {n} моделей ({dur} ms)", _C_OK
+            return f"🔎 hf.search: {n} моделей ({dur} ms)", _C.ok
         if kind == EventKind.HF_SEARCH_EMPTY.value:
             dur = payload.get("duration_ms", 0)
-            return f"🔎 hf.search: пусто ({dur} ms)", _C_WARN
+            return f"🔎 hf.search: пусто ({dur} ms)", _C.warning
         if kind == EventKind.HF_SEARCH_ERROR.value:
             err = str(payload.get("error", ""))[:120]
-            return f"🔎 hf.search: {err}", _C_LOG_ERROR
+            return f"🔎 hf.search: {err}", _C.danger
 
         # 9.4: git.
         if kind == EventKind.GIT_BRANCH_CHANGED.value:
             branch = payload.get("branch", "?")
             h = payload.get("hash", "")
-            return f"🌿 git: {branch}@{h}", _C_OTHER
+            return f"🌿 git: {branch}@{h}", _C.other
         if kind == EventKind.GIT_COMMIT_CREATED.value:
             branch = payload.get("branch", "?")
             h = payload.get("commit_hash", "?")
             n = len(payload.get("files") or [])
-            return f"✅ git commit: {branch}@{h} ({n} файл(ов))", _C_OK
+            return f"✅ git commit: {branch}@{h} ({n} файл(ов))", _C.ok
 
         # 9.10: permissions.
         if kind == EventKind.PERMISSIONS_OVERRIDDEN.value:
             tool = payload.get("tool", "?")
             policy = payload.get("policy", "?")
             scope = payload.get("scope", "?")
-            return f"🔓 permissions: {tool} = {policy} ({scope})", _C_INFO
+            return f"🔓 permissions: {tool} = {policy} ({scope})", _C.info
         if kind == EventKind.PERMISSIONS_RESET.value:
             tools = payload.get("tools") or []
             n = len(tools) if isinstance(tools, list) else 0
-            return f"🔒 permissions: сброшено {n} override(ов)", _C_OTHER
+            return f"🔒 permissions: сброшено {n} override(ов)", _C.other
 
         # 9.7: медиа.
         if kind == EventKind.MEDIA_EXTRACTED.value:
@@ -573,35 +538,35 @@ class LiveEventsPanel(QWidget):
             k = payload.get("kind", "?")
             n = payload.get("chars", 0)
             cached = " (кэш)" if payload.get("cached") else ""
-            return f"📎 media: {p} — {k}, {n} симв.{cached}", _C_OTHER
+            return f"📎 media: {p} — {k}, {n} симв.{cached}", _C.other
         if kind == EventKind.MEDIA_ERROR.value:
             p = str(payload.get("path", "")).rsplit("/", 1)[-1]
             err = str(payload.get("error", ""))[:100]
-            return f"📎 media: {p} — {err}", _C_LOG_ERROR
+            return f"📎 media: {p} — {err}", _C.danger
 
         if kind == EventKind.MCP_CONNECTED.value:
             name = payload.get("server_name", "?")
             n = payload.get("n_tools", 0)
-            return f"🔌 MCP: {name} ({n} tools)", _C_OTHER
+            return f"🔌 MCP: {name} ({n} tools)", _C.other
         if kind == EventKind.MCP_DISCONNECTED.value:
             name = payload.get("server_name", "?")
-            return f"🔌 MCP: {name} отключён", _C_OTHER
+            return f"🔌 MCP: {name} отключён", _C.other
         if kind == EventKind.MCP_TOOL_CALLED.value:
             name = payload.get("server_name", "?")
             tool = payload.get("tool_name", "?")
             dur = payload.get("duration_ms", 0)
             mark = "✗" if payload.get("is_error", False) else "✓"
-            return f"🔌 {name}/{tool} {mark} ({dur} ms)", _C_OTHER
+            return f"🔌 {name}/{tool} {mark} ({dur} ms)", _C.other
         if kind == EventKind.MCP_ERROR.value:
             name = payload.get("server_name", "?")
             err = str(payload.get("error", ""))[:120]
-            return f"🔌 MCP {name}: {err}", _C_LOG_ERROR
+            return f"🔌 MCP {name}: {err}", _C.danger
 
         if kind == EventKind.ORCHESTRATOR_EVENT.value:
             sub = str(payload.get("kind") or "?")
             data = payload.get("data") or {}
             short = ", ".join(f"{k}={v}" for k, v in list(data.items())[:3])
-            return f"🎼 {sub}: {short}", _C_OTHER
+            return f"🎼 {sub}: {short}", _C.other
 
         if kind == EventKind.BROWSER_ACTION.value:
             action = payload.get("action", "?")
@@ -611,20 +576,20 @@ class LiveEventsPanel(QWidget):
                 extra = f" {str(payload['url'])[:80]}"
             elif "selector" in payload:
                 extra = f" {str(payload['selector'])[:60]}"
-            return f"🌐 browser.{action}{extra} ({mode})", _C_OTHER
+            return f"🌐 browser.{action}{extra} ({mode})", _C.other
 
-        return f"{kind}: {payload}", _C_OTHER
+        return f"{kind}: {payload}", _C.other
 
     # ------------------------------------------------------------------
     # Заголовок / разворот
     # ------------------------------------------------------------------
 
     def _refresh_header(self) -> None:
-        color = "#888"
+        color = _C.muted
         if self._max_severity == "ERROR":
-            color = "#e06c75"
+            color = _C.danger
         elif self._max_severity == "WARNING":
-            color = "#e5c07b"
+            color = _C.warning
 
         parts = [f'<span style="color:{color}; font-weight:600;">📡 События</span>']
         if self._count:
@@ -633,7 +598,7 @@ class LiveEventsPanel(QWidget):
         preview = self._latest_preview()
         if preview:
             safe = preview.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
-            parts.append(f'<span style="color:#6a6a7a; font-style:italic;">· {safe}</span>')
+            parts.append(f'<span style="color:{_C.muted}; font-style:italic;">· {safe}</span>')
 
         self._header_label.setText(" ".join(parts))
 

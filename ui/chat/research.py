@@ -21,6 +21,7 @@ from agents.model_pool import ModelPool, Role
 from agents.ollama_client import MessagePart, TextPart
 from agents.orchestrator import Orchestrator, RunResult
 from core.budget import ApproxCounter
+from ui.theme import SEMANTIC as _C
 
 if TYPE_CHECKING:
     from agents.ollama_client import ChatMessage
@@ -189,19 +190,19 @@ class ResearchMixin:
 
         if self._pipeline_selectors is not None:
             if self._model_pool is not None and self._orchestrator is not None:
-                icon, color = "⚡", "#98c379"
+                icon, color = "⚡", _C.ok
                 tooltip = self._pipeline_tooltip()
             elif self._pool_load_thread is not None and self._pool_load_thread.isRunning():
-                icon, color = "⏳", "#e5c07b"
+                icon, color = "⏳", _C.warning
                 tooltip = "Загрузка planner + analyst…"
             elif self._pool_load_failed:
-                icon, color = "⚠️", "#e06c75"
+                icon, color = "⚠️", _C.danger
                 tooltip = "Пайплайн недоступен — fallback на одиночную модель"
             elif not self.project_root:
-                icon, color = "💤", "#888"
+                icon, color = "💤", _C.muted
                 tooltip = "Откройте проект, чтобы активировать пайплайн"
             else:
-                icon, color = "⏸", "#888"
+                icon, color = "⏸", _C.muted
                 tooltip = "Ожидание запуска"
             self._pipeline_selectors.set_state(icon, text, tooltip, color)
 

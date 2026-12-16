@@ -165,6 +165,7 @@ class SetupWizard(QWizard):
             app = QApplication.instance()
             if isinstance(app, QApplication) and app is not None:
                 app.setStyleSheet(get_stylesheet(theme))
+                app.setProperty("ollidesk_theme", theme)
             self._selected_theme = theme
             self.setPalette(self._build_palette(c))
             self.setStyleSheet(self._wizard_qss(c, TYPO, SPACE, RADIUS))

@@ -83,6 +83,8 @@ class ColorTokens:
     tool_card_bg: str = ""
     tool_card_border: str = ""
     tool_preview_text: str = ""
+    # 13.3: контрастный текст на danger-фоне (кнопки «удалить/стоп»).
+    danger_text: str = ""
 
 
 DARK_COLORS = ColorTokens(
@@ -129,6 +131,7 @@ DARK_COLORS = ColorTokens(
     tool_card_bg="rgba(120,120,140,0.06)",
     tool_card_border="#3a3a48",
     tool_preview_text="#a8a8b8",
+    danger_text="#ffffff",
 )
 
 LIGHT_COLORS = ColorTokens(
@@ -175,6 +178,7 @@ LIGHT_COLORS = ColorTokens(
     tool_card_bg="rgba(120,120,140,0.04)",
     tool_card_border="#d0d0d0",
     tool_preview_text="#666666",
+    danger_text="#ffffff",
 )
 
 # ============================================================================
@@ -303,6 +307,92 @@ QMenu::separator {{
     background: {c.border};
     margin: {s.sm}px 0;
 }}
+QMenu::indicator {{
+    width: 13px;
+    height: 13px;
+    margin-left: {s.sm}px;
+    border: 1px solid {c.border_strong};
+    border-radius: 3px;
+    background: {c.surface};
+}}
+QMenu::indicator:checked {{
+    background: {c.accent};
+    border-color: {c.accent};
+}}
+
+/* ===================== 13.3: глобальные правила chrome ===================== */
+QScrollArea {{
+    background-color: {c.bg};
+    border: none;
+}}
+QScrollArea > QWidget > QWidget {{
+    background: transparent;
+}}
+QToolButton {{
+    background: transparent;
+    color: {c.text};
+    border: 1px solid transparent;
+    border-radius: {r.sm}px;
+    padding: {s.xs}px {s.sm}px;
+}}
+QToolButton:hover {{
+    background-color: {c.surface_hover};
+    border-color: {c.border};
+}}
+QToolButton:checked {{
+    background-color: {c.accent_muted};
+    color: {c.accent_text};
+}}
+QTextBrowser {{
+    background-color: {c.surface};
+    color: {c.text};
+    border: 1px solid {c.border};
+    border-radius: {r.md}px;
+    padding: {s.sm}px;
+}}
+QTextBrowser[class="transparent"] {{
+    background: transparent;
+    border: none;
+    color: {c.text_muted};
+    font-family: 'Consolas','Cascadia Mono',monospace;
+    font-size: {t.size_small}px;
+}}
+*[class="muted-small"] {{
+    color: {c.text_muted};
+    font-size: {t.size_small}px;
+}}
+*[class="heading-small"] {{
+    color: {c.header_text};
+    font-size: {t.size_base}px;
+    font-weight: {t.weight_bold};
+}}
+*[class="mono-muted"] {{
+    color: {c.text_muted};
+    font-size: {t.size_small}px;
+    font-family: {t.font_family_mono};
+}}
+QTextBrowser[class="passport-answer"] {{
+    background: transparent;
+    border: none;
+    color: {c.text};
+    font-size: {t.size_base}px;
+}}
+QLabel[class="status-pill"] {{
+    background-color: {c.surface_alt};
+    color: {c.text_muted};
+    border-radius: 10px;
+    padding: 2px {s.sm}px;
+    font-size: {t.size_small}px;
+}}
+QLabel[class="status-pill"]:hover {{
+    background-color: {c.accent_muted};
+    color: {c.accent};
+}}
+QFrame[class="chrome-container"] {{
+    background-color: {c.code_bg};
+    border: 1px solid {c.bubble_border};
+    border-radius: {r.md}px;
+}}
 
 /* ===================== Кнопки ===================== */
 QPushButton {{
@@ -348,7 +438,7 @@ QPushButton[class="primary"]:pressed {{
 }}
 QPushButton[class="danger"] {{
     background-color: {c.danger};
-    color: #ffffff;
+    color: {c.danger_text};
     border: none;
 }}
 QPushButton[class="flat"] {{
@@ -358,6 +448,39 @@ QPushButton[class="flat"] {{
 }}
 QPushButton[class="flat"]:hover {{
     background-color: {c.surface_hover};
+}}
+QPushButton[class="muted"] {{
+    background: transparent;
+    border: none;
+    color: {c.text_muted};
+    padding: {s.xs}px {s.sm}px;
+}}
+QPushButton[class="muted"]:hover {{
+    background-color: {c.surface_hover};
+    color: {c.text};
+}}
+QPushButton[class="link"] {{
+    background: transparent;
+    border: none;
+    color: {c.info};
+    font-size: {t.size_small}px;
+    padding: 0 {s.sm}px;
+}}
+QPushButton[class="link"]:hover {{
+    color: {c.accent_hover};
+    text-decoration: underline;
+}}
+QPushButton[class="pill-toggle"] {{
+    background: transparent;
+    border: 1px solid {c.border};
+    border-radius: 10px;
+    color: {c.text_muted};
+    font-size: {t.size_small}px;
+    padding: 2px {s.md}px;
+}}
+QPushButton[class="pill-toggle"]:hover {{
+    background-color: {c.surface_hover};
+    color: {c.text};
 }}
 
 /* ===================== Поля ввода ===================== */
@@ -796,6 +919,94 @@ def get_stylesheet(theme: str) -> str:
     return DARK_STYLESHEET if theme == "dark" else LIGHT_STYLESHEET
 
 
+def current_colors() -> ColorTokens:
+    """Токены активной темы.
+
+    `core.app` сохраняет имя темы в свойстве `ollidesk_theme` приложения;
+    вне GUI (тесты, вёрстка без QApplication) используется тёмная тема.
+
+    Returns:
+        Набор цветовых токенов текущей темы.
+    """
+    theme = "dark"
+    try:
+        from PySide6.QtWidgets import QApplication
+
+        app = QApplication.instance()
+        if app is not None:
+            theme = str(app.property("ollidesk_theme") or "dark")
+    except ImportError:  # тесты без Qt
+        pass
+    return get_colors(theme)
+
+
+class _SemanticColors:
+    """Динамические семантические цвета для rich-text chrome-виджетов.
+
+    Значения читаются из токенов при каждом обращении, поэтому смена темы
+    не оставляет цвета прошлой темы в уже показанном тексте.
+    """
+
+    @property
+    def ok(self) -> str:
+        return current_colors().success
+
+    @property
+    def warning(self) -> str:
+        return current_colors().warning
+
+    @property
+    def danger(self) -> str:
+        return current_colors().danger
+
+    error = danger
+
+    @property
+    def info(self) -> str:
+        return current_colors().info
+
+    @property
+    def muted(self) -> str:
+        return current_colors().text_muted
+
+    @property
+    def text(self) -> str:
+        return current_colors().text
+
+    @property
+    def accent(self) -> str:
+        return current_colors().accent
+
+    @property
+    def accent_muted(self) -> str:
+        return current_colors().accent_muted
+
+    @property
+    def surface(self) -> str:
+        return current_colors().surface
+
+    @property
+    def border(self) -> str:
+        return current_colors().border
+
+    # Псевдонимы доменных цветов ленты событий и рассуждений.
+    tool = info
+    rag = accent
+    slm = warning
+    other = muted
+    thought = muted
+    action = info
+    result_ok = ok
+    result_err = danger
+    hypothesis = warning
+    nudge = muted
+    interrupt = warning
+    off = muted
+
+
+SEMANTIC = _SemanticColors()
+
+
 __all__ = [
     "ColorTokens",
     "DARK_COLORS",
@@ -803,8 +1014,10 @@ __all__ = [
     "LIGHT_COLORS",
     "LIGHT_STYLESHEET",
     "RADIUS",
+    "SEMANTIC",
     "SPACE",
     "TYPO",
+    "current_colors",
     "get_colors",
     "get_stylesheet",
 ]

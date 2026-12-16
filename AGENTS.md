@@ -1178,3 +1178,11 @@ uv run pytest --cov=agents --cov=core --cov=fs --cov=state --cov=tools --cov=ui 
     по низу; `mode_combo` и ⚙ находятся в одной строке. Ширина пузыря ограничена
     `_MAX_BUBBLE_WIDTH = 900`, `status_label` — одна строка фиксированной высоты
     с полным текстом в тултипе. Заголовок каталога использует токены отступов.
+49. **Дизайн-система 13.3.** Все хром-виджеты (`status_dashboard`, `live_events`,
+    `pipeline_selectors`, `reasoning_panel`, `research_passport`) берут семантические
+    цвета из `ui.theme.SEMANTIC`, а не из локальных hex-констант; inline-стили
+    заменены на `setProperty("class", ...)` и глобальные правила QSS. Активная тема
+    хранится в свойстве `QApplication.ollidesk_theme` (пишут `core.app`/мастер),
+    `current_colors()` читает её при каждом обращении — смена темы не оставляет
+    цвета прошлой темы. QSS-классы: `primary`/`danger`/`flat`/`muted`/`link`/
+    `pill-toggle`/`status-pill`/`chrome-container`/`mono-muted`.

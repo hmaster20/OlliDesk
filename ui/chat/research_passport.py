@@ -26,14 +26,18 @@ from PySide6.QtWidgets import (
 )
 
 from ui.chat.message_item import render_markdown
+from ui.theme import SEMANTIC as _C
 
-_HYPOTHESIS_STATUS_STYLES: dict[str, tuple[str, str]] = {
-    "open": ("#4a90e2", "🟦"),
-    "verified": ("#4caf50", "✅"),
-    "refuted": ("#e57373", "❌"),
-    "partial": ("#ffb74d", "🟨"),
-    "inconclusive": ("#888888", "⚪"),
-}
+
+def _status_styles() -> dict[str, tuple[str, str]]:
+    """Цвета статусов гипотез из активной темы (13.3)."""
+    return {
+        "open": (_C.info, "🟦"),
+        "verified": (_C.ok, "✅"),
+        "refuted": (_C.danger, "❌"),
+        "partial": (_C.warning, "🟨"),
+        "inconclusive": (_C.muted, "⚪"),
+    }
 
 
 def _fmt_count(n: int, singular: str, plural2: str, plural5: str) -> str:
@@ -70,11 +74,7 @@ class ChatResearchPassport(QWidget):
 
         container = QFrame(self)
         container.setObjectName("_research_passport")
-        container.setStyleSheet(
-            "QFrame#_research_passport {"
-            " background: #23232c; border: 1px solid #3a3a48;"
-            " border-radius: 8px; padding: 10px 12px; }"
-        )
+        container.setProperty("class", "chrome-container")
 
         outer = QVBoxLayout(self)
         outer.setContentsMargins(6, 6, 6, 6)
@@ -90,7 +90,7 @@ class ChatResearchPassport(QWidget):
         header.setSpacing(6)
 
         title = QLabel("🔎 Паспорт исследования")
-        title.setStyleSheet("color: #d4d4d4; font-size: 13px; font-weight: 700; padding: 0;")
+        title.setProperty("class", "heading-small")
         header.addWidget(title)
         header.addStretch()
 
@@ -98,22 +98,14 @@ class ChatResearchPassport(QWidget):
         copy_btn.setToolTip("Скопировать сводку исследования в буфер обмена")
         copy_btn.setCursor(Qt.CursorShape.PointingHandCursor)
         copy_btn.setFocusPolicy(Qt.FocusPolicy.NoFocus)
-        copy_btn.setStyleSheet(
-            "QPushButton { background: transparent; border: 1px solid #555;"
-            " border-radius: 10px; color: #bbb; font-size: 11px; padding: 2px 10px; }"
-            " QPushButton:hover { background: rgba(128,128,128,0.2); color: #fff; }"
-        )
+        copy_btn.setProperty("class", "pill-toggle")
         copy_btn.clicked.connect(self._copy_markdown)
         header.addWidget(copy_btn)
 
         self._toggle_btn = QPushButton("▲ Свернуть")
         self._toggle_btn.setCursor(Qt.CursorShape.PointingHandCursor)
         self._toggle_btn.setFocusPolicy(Qt.FocusPolicy.NoFocus)
-        self._toggle_btn.setStyleSheet(
-            "QPushButton { background: transparent; border: 1px solid #555;"
-            " border-radius: 10px; color: #bbb; font-size: 11px; padding: 2px 10px; }"
-            " QPushButton:hover { background: rgba(128,128,128,0.2); color: #fff; }"
-        )
+        self._toggle_btn.setProperty("class", "pill-toggle")
         self._toggle_btn.clicked.connect(self._toggle_body)
         header.addWidget(self._toggle_btn)
 
@@ -129,20 +121,14 @@ class ChatResearchPassport(QWidget):
         final_answer = str(self._summary.get("final_answer") or "").strip()
         if final_answer:
             header_conv = QLabel("Выводы агента")
-            header_conv.setStyleSheet(
-                "color: #d4d4d4; font-size: 12px; font-weight: 600; padding: 4px 0 0 0;"
-            )
+            header_conv.setProperty("class", "heading-small")
             body_inner.addWidget(header_conv)
 
             conv = QTextBrowser()
             conv.setOpenExternalLinks(True)
             conv.setReadOnly(True)
             conv.setFrameShape(QFrame.Shape.NoFrame)
-            conv.setStyleSheet(
-                "QTextBrowser {"
-                " background: transparent; border: none; color: #d4d4d4;"
-                " font-size: 13px; padding: 0; }"
-            )
+            conv.setProperty("class", "passport-answer")
             conv.setHtml(render_markdown(final_answer))
             # Автовысота под контент (в разумных пределах)
             conv.document().setTextWidth(760)
@@ -168,7 +154,7 @@ class ChatResearchPassport(QWidget):
 
         kpi = QLabel(" · ".join(kpi_parts))
         kpi.setWordWrap(True)
-        kpi.setStyleSheet("color: #a8a8b8; font-size: 12px; padding: 4px 0 0 0;")
+        kpi.setProperty("class", "muted-small")
         body_inner.addWidget(kpi)
 
         # 3. Список файлов
@@ -179,18 +165,14 @@ class ChatResearchPassport(QWidget):
             files_label = QLabel(files_line)
             files_label.setWordWrap(True)
             files_label.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
-            files_label.setStyleSheet(
-                "color: #7a7a8a; font-size: 11px;"
-                " font-family: 'Consolas','Cascadia Mono',monospace;"
-                " padding: 0;"
-            )
+            files_label.setProperty("class", "mono-muted")
             body_inner.addWidget(files_label)
 
         # 4. Гипотезы
         hypotheses: list[dict] = list(self._summary.get("hypotheses") or [])
         if hypotheses:
             sep = QLabel("Гипотезы:")
-            sep.setStyleSheet("color: #d4d4d4; font-size: 12px; font-weight: 600; padding: 6px 0 0 0;")
+            sep.setProperty("class", "heading-small")
             body_inner.addWidget(sep)
 
             for h in hypotheses:
@@ -203,15 +185,15 @@ class ChatResearchPassport(QWidget):
             summary_parts: list[str] = []
             for key in ("verified", "partial", "refuted", "inconclusive", "open"):
                 if counts.get(key):
-                    icon = _HYPOTHESIS_STATUS_STYLES.get(key, ("#888", "•"))[1]
+                    icon = _status_styles().get(key, (_C.muted, "•"))[1]
                     summary_parts.append(f"{icon} {counts[key]}")
             if summary_parts:
                 total_label = QLabel(" · ".join(summary_parts))
-                total_label.setStyleSheet("color: #a8a8b8; font-size: 11px; padding: 2px 0 0 0;")
+                total_label.setProperty("class", "muted-small")
                 body_inner.addWidget(total_label)
         else:
             no_h = QLabel("Гипотезы не формулировались.")
-            no_h.setStyleSheet("color: #7a7a8a; font-size: 11px; font-style: italic;")
+            no_h.setProperty("class", "muted-small")
             body_inner.addWidget(no_h)
 
         body_layout.addWidget(self._body)
@@ -223,7 +205,7 @@ class ChatResearchPassport(QWidget):
     @staticmethod
     def _make_hypothesis_row(h: dict) -> QWidget:
         status = str(h.get("status") or "open")
-        color, icon = _HYPOTHESIS_STATUS_STYLES.get(status, ("#888888", "•"))
+        color, icon = _status_styles().get(status, (_C.muted, "•"))
 
         row = QWidget()
         row_layout = QVBoxLayout(row)
@@ -232,27 +214,23 @@ class ChatResearchPassport(QWidget):
 
         head = QLabel(
             f'<span style="color: {color}; font-weight: 700;">{icon}</span> '
-            f'<span style="color: #888; font-size: 11px;">[{h.get("id", "?")}]</span> '
-            f'<span style="color: #d4d4d4; font-weight: 600;">'
+            f'<span style="color: {_C.muted}; font-size: 11px;">[{h.get("id", "?")}]</span> '
+            f'<span style="color: {_C.text}; font-weight: 600;">'
             f'{_escape_html(str(h.get("statement") or ""))}</span>'
         )
         head.setTextFormat(Qt.TextFormat.RichText)
         head.setWordWrap(True)
         head.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
-        head.setStyleSheet("padding: 0;")
         row_layout.addWidget(head)
 
         evidence = str(h.get("evidence") or "").strip()
         verification = str(h.get("verification_method") or "").strip()
         if status == "open" and verification:
             detail_text = f"Проверить: {verification}"
-            detail_color = "#9a9a9a"
         elif evidence:
             detail_text = f"Доказательство: {evidence}"
-            detail_color = "#9a9a9a"
         else:
             detail_text = ""
-            detail_color = "#7a7a8a"
 
         if detail_text:
             if len(detail_text) > 220:
@@ -260,10 +238,7 @@ class ChatResearchPassport(QWidget):
             detail = QLabel(detail_text)
             detail.setWordWrap(True)
             detail.setTextInteractionFlags(Qt.TextInteractionFlag.TextSelectableByMouse)
-            detail.setStyleSheet(
-                f"color: {detail_color}; font-size: 11px;"
-                " font-family: 'Consolas','Cascadia Mono',monospace; padding: 0;"
-            )
+            detail.setProperty("class", "mono-muted")
             row_layout.addWidget(detail)
 
         return row

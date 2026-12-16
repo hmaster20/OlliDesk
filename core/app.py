@@ -151,6 +151,8 @@ class OlliDeskApp:
         from ui.theme import get_colors, get_stylesheet
 
         self.app.setStyleSheet(get_stylesheet(theme))
+        # 13.3: семантические цвета rich-text-виджетов читают активную тему.
+        self.app.setProperty("ollidesk_theme", theme)
         c = get_colors(theme)
         palette = self.app.palette()
         palette.setColor(palette.ColorRole.Window, QColor(c.bg))

@@ -30,13 +30,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-_C_THOUGHT = "#9a9a9a"
-_C_ACTION = "#7a9ac8"
-_C_RESULT_OK = "#8aa87a"
-_C_RESULT_ERR = "#c88a7a"
-_C_HYPOTHESIS = "#c8a878"
-_C_NUDGE = "#a8a8b8"
-_C_INTERRUPT = "#d8a878"
+from ui.theme import SEMANTIC as _C
 
 # Максимальная высота тела виджета в развёрнутом состоянии (пикселей).
 _BODY_MAX_HEIGHT = 280
@@ -58,12 +52,8 @@ class ReasoningPanel(QWidget):
         self._current_thought_open = False
 
         container = QFrame(self)
-        container.setObjectName("_reasoning_panel")
-        container.setStyleSheet(
-            "QFrame#_reasoning_panel {"
-            " background: #1b1b22; border: 1px solid #2f2f3c;"
-            " border-radius: 8px; padding: 8px 10px; }"
-        )
+        # 13.3: фон/рамка — из токенов темы, через общий QSS-класс.
+        container.setProperty("class", "chrome-container")
         outer = QVBoxLayout(self)
         outer.setContentsMargins(0, 0, 0, 0)
         outer.addWidget(container)
@@ -84,13 +74,7 @@ class ReasoningPanel(QWidget):
         self._toggle_btn = QPushButton("▲ Свернуть")
         self._toggle_btn.setCursor(Qt.CursorShape.PointingHandCursor)
         self._toggle_btn.setFocusPolicy(Qt.FocusPolicy.NoFocus)
-        self._toggle_btn.setStyleSheet(
-            "QPushButton { background: transparent; border: 1px solid #444;"
-            " border-radius: 10px; color: #aaa; font-size: 11px;"
-            " padding: 2px 10px; }"
-            " QPushButton:hover { background: rgba(128,128,128,0.15);"
-            " color: #fff; }"
-        )
+        self._toggle_btn.setProperty("class", "pill-toggle")
         self._toggle_btn.clicked.connect(self._toggle_body)
         header.addWidget(self._toggle_btn)
         root.addLayout(header)
@@ -102,12 +86,7 @@ class ReasoningPanel(QWidget):
         self._body.setVerticalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAsNeeded)
         self._body.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
         self._body.setMaximumHeight(_BODY_MAX_HEIGHT)
-        self._body.setStyleSheet(
-            "QTextBrowser {"
-            " background: transparent; border: none; color: #9a9a9a;"
-            " font-family: 'Consolas','Cascadia Mono',monospace;"
-            " font-size: 12px; padding: 2px 0; }"
-        )
+        self._body.setProperty("class", "transparent")
         self._body.setVisible(True)
         root.addWidget(self._body)
 
@@ -118,14 +97,16 @@ class ReasoningPanel(QWidget):
     # ---------------------------------------------------------------
 
     def _refresh_header(self) -> None:
-        parts = ['<span style="color: #888; font-size: 12px; font-weight: 600;">💭 Рассуждение</span>']
+        parts = [
+            f'<span style="color: {_C.text}; font-size: 12px; font-weight: 600;">💭 Рассуждение</span>'
+        ]
         if self._actions_count:
             parts.append(
-                f'<span style="color: #7a7a8a; font-size: 11px;">· {self._actions_count} действий</span>'
+                f'<span style="color: {_C.muted}; font-size: 11px;">· {self._actions_count} действий</span>'
             )
         if self._hypotheses_count:
             parts.append(
-                f'<span style="color: #7a7a8a; font-size: 11px;">· {self._hypotheses_count} гипотез</span>'
+                f'<span style="color: {_C.muted}; font-size: 11px;">· {self._hypotheses_count} гипотез</span>'
             )
         self._header_label.setText(" ".join(parts))
 
@@ -166,10 +147,10 @@ class ReasoningPanel(QWidget):
         if not token:
             return
         if not self._current_thought_open:
-            self._insert_html('<span style="color: #7a7a8a;">💭 </span>')
+            self._insert_html(f'<span style="color: {_C.muted};">💭 </span>')
             self._current_thought_open = True
         safe = token.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;").replace("\n", "<br>")
-        self._insert_html(f'<span style="color: {_C_THOUGHT}; font-style: italic;">{safe}</span>')
+        self._insert_html(f'<span style="color: {_C.thought}; font-style: italic;">{safe}</span>')
         self._current_thought_buffer += token
         if len(self._current_thought_buffer) > 500:
             self._current_thought_buffer = self._current_thought_buffer[-500:]
@@ -184,8 +165,8 @@ class ReasoningPanel(QWidget):
             text.strip().replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;").replace("\n", "<br>")
         )
         self._insert_html(
-            f'<span style="color: #7a7a8a;">💭 </span>'
-            f'<span style="color: {_C_THOUGHT}; font-style: italic;">{safe}</span>'
+            f'<span style="color: {_C.muted};">💭 </span>'
+            f'<span style="color: {_C.thought}; font-style: italic;">{safe}</span>'
         )
         self._insert_newline()
 
@@ -202,9 +183,9 @@ class ReasoningPanel(QWidget):
         args_summary = ""
         if arguments:
             args_summary = ", ".join(f"{k}={_short(v)}" for k, v in arguments.items())
-        line = f'<span style="color: {_C_ACTION};">🔧 {name}</span>'
+        line = f'<span style="color: {_C.action};">🔧 {name}</span>'
         if args_summary:
-            line += f'<span style="color: #6a7a8a;">({_escape(args_summary)})</span>'
+            line += f'<span style="color: {_C.muted};">({_escape(args_summary)})</span>'
         self._insert_html(line)
         self._insert_newline()
         self._actions_count += 1
@@ -214,13 +195,13 @@ class ReasoningPanel(QWidget):
         """Записывает результат инструмента (краткая сводка)."""
         self._close_thought_block()
         icon = "✓" if ok else "✗"
-        color = _C_RESULT_OK if ok else _C_RESULT_ERR
+        color = _C.result_ok if ok else _C.result_err
         preview_clean = (preview or "").strip().replace("\n", " ")
         if len(preview_clean) > 120:
             preview_clean = preview_clean[:117] + "…"
         line = f'<span style="color: {color};">  {icon} {name}</span>'
         if preview_clean:
-            line += f' <span style="color: #6a6a7a;">— {_escape(preview_clean)}</span>'
+            line += f' <span style="color: {_C.muted};">— {_escape(preview_clean)}</span>'
         self._insert_html(line)
         self._insert_newline()
 
@@ -234,13 +215,13 @@ class ReasoningPanel(QWidget):
         """Записывает создание/обновление гипотезы."""
         self._close_thought_block()
         icons = {
-            "open": ("🟦", "#7a9ac8"),
-            "verified": ("✅", "#8aa87a"),
-            "refuted": ("❌", "#c88a7a"),
-            "partial": ("🟨", "#c8a878"),
-            "inconclusive": ("⚪", "#7a7a8a"),
+            "open": ("🟦", _C.action),
+            "verified": ("✅", _C.result_ok),
+            "refuted": ("❌", _C.result_err),
+            "partial": ("🟨", _C.hypothesis),
+            "inconclusive": ("⚪", _C.muted),
         }
-        icon, color = icons.get(status, ("💡", _C_HYPOTHESIS))
+        icon, color = icons.get(status, ("💡", _C.hypothesis))
         stmt = _escape(statement.strip())
         if len(stmt) > 140:
             stmt = stmt[:137] + "…"
@@ -249,7 +230,7 @@ class ReasoningPanel(QWidget):
             ev = _escape(evidence.strip().replace("\n", " "))
             if len(ev) > 100:
                 ev = ev[:97] + "…"
-            line += f' <span style="color: #6a6a7a;">— {ev}</span>'
+            line += f' <span style="color: {_C.muted};">— {ev}</span>'
         self._insert_html(line)
         self._insert_newline()
         if status == "open":
@@ -259,13 +240,13 @@ class ReasoningPanel(QWidget):
     def append_nudge(self, label: str) -> None:
         """Записывает срабатывание нуджа (переход фазы)."""
         self._close_thought_block()
-        self._insert_html(f'<span style="color: {_C_NUDGE}; font-style: italic;">🔁 {_escape(label)}</span>')
+        self._insert_html(f'<span style="color: {_C.nudge}; font-style: italic;">🔁 {_escape(label)}</span>')
         self._insert_newline()
 
     def append_phase(self, label: str) -> None:
         """Записывает фазу исследования."""
         self._close_thought_block()
-        self._insert_html(f'<span style="color: {_C_NUDGE}; font-style: italic;">📌 {_escape(label)}</span>')
+        self._insert_html(f'<span style="color: {_C.nudge}; font-style: italic;">📌 {_escape(label)}</span>')
         self._insert_newline()
 
     def append_status(self, label: str) -> None:
@@ -277,7 +258,7 @@ class ReasoningPanel(QWidget):
         if not label:
             return
         self._close_thought_block()
-        self._insert_html(f'<span style="color: {_C_NUDGE}; font-style: italic;">{_escape(label)}</span>')
+        self._insert_html(f'<span style="color: {_C.nudge}; font-style: italic;">{_escape(label)}</span>')
         self._insert_newline()
 
     def mark_interrupted(self, reason: str = "") -> None:
@@ -286,7 +267,7 @@ class ReasoningPanel(QWidget):
         self._insert_newline()
         text = reason or "Рассуждение прервано пользователем."
         self._insert_html(
-            f'<span style="color: {_C_INTERRUPT}; font-style: italic;">⏹ {_escape(text)}</span>'
+            f'<span style="color: {_C.interrupt}; font-style: italic;">⏹ {_escape(text)}</span>'
         )
         self._insert_newline()
         if not self._expanded:

@@ -1297,11 +1297,12 @@ _detect_and_load_slm`; `set_project_root → QTimer(1500, _ensure_orchestrator)`
       фикс. высота); режим+⚙ рядом; потолок ширины пузыря; `status_label` max-height и
       единый стиль со статус-баром; header каталога — токены.
       Тест: `tests/ui/test_stage13_layout.py`.
-- [ ] **Этап 3 — Дизайн-система (P2/P3):** `setProperty("class","primary"/"danger"/"flat")`
+- [x] **Этап 3 — Дизайн-система (P2/P3):** `setProperty("class","primary"/"danger"/"flat")`
       вместо inline CTA/hover; глобальные `QScrollArea`/`QToolButton`/`QTextBrowser`/
       `QMenu::indicator`/`QComboBox`/`QHeaderView`; убрать дубли палитр
       (`status_dashboard`/`reasoning_panel`/`research_passport`/`live_events`/
       `pipeline_selectors`) → токены; расширить `test_theme_tokens_no_hardcode.py`.
+      Тесты: `tests/ui/test_theme_tokens_no_hardcode.py`, `tests/ui/test_theme_tokens.py`.
 - [ ] **Этап 4 — Сессии: один центр (P1/P2):** тултип «Создан/Обновлён/режим/размер»;
       пиннинг сессий (`sessions.pinned` + миграция, сортировка `pinned DESC, updated_at DESC`);
       `COUNT(messages)`; превью последнего сообщения; решить судьбу

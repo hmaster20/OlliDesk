@@ -164,14 +164,14 @@ preflight-отчёта (`docs/UI_PREFLIGHT.md`).
 
 ### Этап 3 — Дизайн-система и тема (P2/P3)
 
-- [ ] Ввести `setProperty("class", "primary"/"danger"/"flat"/"muted")` и
+- [x] Ввести `setProperty("class", "primary"/"danger"/"flat"/"muted")` и
       использовать QSS-классы; убрать inline CTA/hover.
-- [ ] Добавить глобальные правила `QScrollArea`, `QToolButton`,
+- [x] Добавить глобальные правила `QScrollArea`, `QToolButton`,
       `QTextBrowser`, `QMenu::indicator`, `QComboBox`, `QHeaderView`.
-- [ ] Убрать дубли палитр: `status_dashboard._C_*`, `reasoning_panel`,
+- [x] Убрать дубли палитр: `status_dashboard._C_*`, `reasoning_panel`,
       `research_passport`, `live_events`, `pipeline_selectors` → токены.
-- [ ] Присвоить objectName реальные стили или удалить имена.
-- [ ] Тест `test_theme_tokens_no_hardcode.py`: расширить список запрещённых
+- [x] Присвоить objectName реальные стили или удалить имена.
+- [x] Тест `test_theme_tokens_no_hardcode.py`: расширить список запрещённых
       hex во всех chrome-модулях (не в контенте сообщений).
 
 ### Этап 4 — Сессии: один центр управления (P1/P2)
@@ -280,5 +280,13 @@ preflight-отчёта (`docs/UI_PREFLIGHT.md`).
   ограничена `_MAX_BUBBLE_WIDTH = 900`; `status_label` — одна строка (26 px) с
   полным текстом в тултипе; заголовок каталога переведён на токены.
   Тест: `tests/ui/test_stage13_layout.py`.
-- Этапы 3–8 — в работе/ожидают.
+- **Этап 3 — выполнен** (`13.3`): добавлены QSS-классы `muted`/`link`/`pill-toggle`/
+  `status-pill`/`chrome-container`/`mono-muted`; глобальные правила `QScrollArea`,
+  `QToolButton`, `QTextBrowser`, `QMenu::indicator` (QComboBox/QHeaderView уже
+  были). Дубли палитр в `status_dashboard`, `live_events`, `reasoning_panel`,
+  `research_passport`, `pipeline_selectors` заменены на `ui.theme.SEMANTIC`
+  (читает активную тему через `current_colors()`); inline-стили заменены
+  свойствами `class`. `core.app`/мастер пишут имя темы в свойство
+  `ollidesk_theme` приложения. Тест: `tests/ui/test_theme_tokens_no_hardcode.py`.
+- Этапы 4–8 — в работе/ожидают.
 

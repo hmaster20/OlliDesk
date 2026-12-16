@@ -38,12 +38,7 @@ from PySide6.QtCore import Qt, QTimer, Signal, Slot
 from PySide6.QtGui import QMouseEvent
 from PySide6.QtWidgets import QHBoxLayout, QLabel, QMenu, QSizePolicy, QWidget
 
-# Цвета семантических индикаторов (в стиле «приборной панели»).
-_C_OK = "#98c379"
-_C_WARN = "#e5c07b"
-_C_ERR = "#e06c75"
-_C_OFF = "#7a7a7a"
-_C_INFO = "#d4a373"
+from ui.theme import SEMANTIC as _C
 
 
 class _PillLabel(QLabel):
@@ -56,20 +51,9 @@ class _PillLabel(QLabel):
         super().__init__(text, parent)
         self.setCursor(Qt.CursorShape.PointingHandCursor)
         self.setSizePolicy(QSizePolicy.Policy.Maximum, QSizePolicy.Policy.Fixed)
-        self.setStyleSheet(
-            "QLabel {"
-            " background-color: rgba(80, 80, 80, 0.4);"
-            " color: #bbbbbb;"
-            " border-radius: 10px;"
-            " padding: 2px 8px;"
-            " font-size: 11px;"
-            "}"
-            "QLabel:hover {"
-            " background-color: rgba(212, 163, 115, 0.25);"
-            " color: #d4a373;"
-            "}"
-        )
-        self._current_color: str = _C_OFF
+        # 13.3: внешний вид пилюли задаётся QSS-классом из темы, без inline-цветов.
+        self.setProperty("class", "status-pill")
+        self._current_color: str = _C.off
         self._current_text: str = ""
         self._pulse_active: bool = False
         self._pulse_on: bool = False
@@ -111,7 +95,7 @@ class _PillLabel(QLabel):
     def _apply(self) -> None:
         color = self._current_color
         if self._pulse_active and self._pulse_on:
-            color = "#f0d494"
+            color = _C.warning
         self.setText(f'<span style="color:{color};">●</span> {self._current_text}')
         self.setTextFormat(Qt.TextFormat.RichText)
 
@@ -129,14 +113,17 @@ class StatusDashboard(QWidget):
     pill_visibility_changed = Signal(str, bool)
     events_toggle_requested = Signal()
 
-    _ACTIVITY_LABELS: dict[str, tuple[str, str]] = {
-        "idle": ("💤 idle", _C_OFF),
-        "thinking": ("🤔 думает", _C_WARN),
-        "tool": ("🔧 tool", _C_INFO),
-        "streaming": ("✍️ стрим", _C_OK),
-        "error": ("❌ ошибка", _C_ERR),
-        "cancelled": ("⏹ стоп", _C_OFF),
-    }
+    @staticmethod
+    def _activity_labels() -> dict[str, tuple[str, str]]:
+        """Подписи состояний с цветами активной темы."""
+        return {
+            "idle": ("💤 idle", _C.off),
+            "thinking": ("🤔 думает", _C.warning),
+            "tool": ("🔧 tool", _C.info),
+            "streaming": ("✍️ стрим", _C.ok),
+            "error": ("❌ ошибка", _C.danger),
+            "cancelled": ("⏹ стоп", _C.off),
+        }
 
     # 12.4: наборы пилюль по режиму. Chat — диалог; Agent — инструменты/парк.
     _MODE_PILLS: dict[str, set[str]] = {
@@ -284,7 +271,7 @@ class StatusDashboard(QWidget):
             tooltip = f"Скорость: {tps_str}\nPrefix caching: {cache_reads} reads / {cache_writes} writes ({hit_pct}% hit rate)"
         else:
             tooltip = f"Скорость: {tps_str}\nPrefix caching не активен"
-        color = _C_OK if tps > 0 else _C_OFF
+        color = _C.ok if tps > 0 else _C.off
         self.perf.set_state(f"⚡ {tps_str}{cache_str}", color, tooltip)
 
     def set_net(self, browser_mode: str, browser_avail: bool, provider: str, search_avail: bool) -> None:
@@ -302,7 +289,7 @@ class StatusDashboard(QWidget):
         else:
             tooltips.append("Поиск: не настроен")
         text = " | ".join(parts) if parts else "— net"
-        color = _C_OK if (browser_avail or search_avail) else _C_OFF
+        color = _C.ok if (browser_avail or search_avail) else _C.off
         self.net.set_state(text, color, "\n".join(tooltips))
 
     @Slot(object)
@@ -364,7 +351,7 @@ class StatusDashboard(QWidget):
             pill.setVisible(in_mode and not_hidden and has_value)
 
     def set_coder(self, icon: str, label: str, model_name: str) -> None:
-        color = _C_OK if icon == "⚡" else _C_WARN
+        color = _C.ok if icon == "⚡" else _C.warning
         text = f"{icon} {label}"
         tooltip = f"Модель: {model_name}"
         if icon != "⚡":
@@ -372,7 +359,7 @@ class StatusDashboard(QWidget):
         self.coder.set_state(text, color, tooltip)
 
     def set_activity_state(self, state: str) -> None:
-        label, color = self._ACTIVITY_LABELS.get(state, (state or "—", _C_OFF))
+        label, color = self._activity_labels().get(state, (state or "—", _C.off))
         self.activity.set_state(label, color)
         self.activity.set_pulse(state in ("thinking", "tool", "streaming"))
         if state == "idle":
@@ -395,49 +382,49 @@ class StatusDashboard(QWidget):
     def set_event_count(self, count: int, tooltip: str = "") -> None:
         """12.4: «📡 N» — счётчик событий живой ленты."""
         n = max(0, int(count))
-        color = _C_INFO if n else _C_OFF
+        color = _C.info if n else _C.off
         self.events.set_state(f"📡 {n}", color, tooltip or "Живая лента событий")
 
     def set_backend(self, kind: str, display: str, model: str) -> None:
-        color = {"slm": _C_OK, "ollama": _C_INFO, "rule": _C_WARN, "none": _C_ERR}.get(kind, _C_OFF)
+        color = {"slm": _C.ok, "ollama": _C.info, "rule": _C.warning, "none": _C.danger}.get(kind, _C.off)
         tooltip = f"Бэкенд: {kind}\nМодель: {model}\nКлик — переключить"
         self.backend.set_state(display, color, tooltip)
 
     def set_pipeline(self, icon: str, description: str, tooltip: str = "") -> None:
-        color = _C_OK if icon == "⚡" else _C_WARN if icon in ("⚠️", "⏳") else _C_OFF
+        color = _C.ok if icon == "⚡" else _C.warning if icon in ("⚠️", "⏳") else _C.off
         self.pipeline.set_state(f"{icon} {description}", color, tooltip or description)
 
     def set_pipeline_loading(self, message: str) -> None:
-        self.pipeline.set_state(f"⏳ {message}", _C_WARN, message)
+        self.pipeline.set_state(f"⏳ {message}", _C.warning, message)
 
     def set_rag(self, chunks: int, status: str) -> None:
         if chunks > 0:
-            color = _C_OK
+            color = _C.ok
             text = f"RAG: {chunks} чанков"
         elif status.startswith("индекс"):
-            color = _C_WARN
+            color = _C.warning
             text = f"RAG: {status}"
         else:
-            color = _C_OFF
+            color = _C.off
             text = "RAG: —"
         self.rag.set_state(text, color, f"RAG-индекс: {status}, чанков: {chunks}")
 
     def set_tools_active(self, active: bool, count: int = 0) -> None:
         if active:
-            self.tools.set_state(f"🔧 tools ({count})", _C_OK, "Инструменты активны")
+            self.tools.set_state(f"🔧 tools ({count})", _C.ok, "Инструменты активны")
         else:
-            self.tools.set_state("🔧 tools", _C_OFF, "Инструменты не используются")
+            self.tools.set_state("🔧 tools", _C.off, "Инструменты не используются")
 
     def set_budget(self, snapshot: dict | None) -> None:
         if snapshot is None:
-            self.budget.set_state("— budget", _C_OFF, "Бюджет не активен")
+            self.budget.set_state("— budget", _C.off, "Бюджет не активен")
             return
         status = str(snapshot.get("status", "ok"))
         iterations = int(snapshot.get("iterations", 0))
         iterations_limit = int(snapshot.get("iterations_limit", 0))
         tokens = int(snapshot.get("tokens", 0))
         time_s = float(snapshot.get("time_s", 0.0))
-        color = _C_OK if status == "ok" else _C_WARN if status == "warning" else _C_ERR
+        color = _C.ok if status == "ok" else _C.warning if status == "warning" else _C.danger
         icon = "" if status == "ok" else "⚠️ " if status == "warning" else "⛔ "
         text = f"{icon}{iterations}/{iterations_limit} ит."
         tooltip = (
@@ -451,28 +438,28 @@ class StatusDashboard(QWidget):
         if not reason:
             return
         labels = {
-            "stop": ("✅ завершено", _C_OK),
-            "length": ("✂️ обрезано (max_tokens)", _C_WARN),
-            "tool_calls": ("🔧 вызовы инструментов", _C_INFO),
-            "budget.exceeded": ("⛔ бюджет исчерпан", _C_ERR),
-            "user_cancel": ("⏹ отменено пользователем", _C_OFF),
+            "stop": ("✅ завершено", _C.ok),
+            "length": ("✂️ обрезано (max_tokens)", _C.warning),
+            "tool_calls": ("🔧 вызовы инструментов", _C.info),
+            "budget.exceeded": ("⛔ бюджет исчерпан", _C.danger),
+            "user_cancel": ("⏹ отменено пользователем", _C.off),
         }
-        text, color = labels.get(reason, (reason, _C_OFF))
+        text, color = labels.get(reason, (reason, _C.off))
         self.budget.set_state(text, color, f"finish_reason={reason}")
 
     def set_memory(self, count: int, recent: list[str] | None = None) -> None:
         if count <= 0:
-            self.memory.set_state("— mem", _C_OFF, "Память пуста")
+            self.memory.set_state("— mem", _C.off, "Память пуста")
             return
         text = f"🧠 mem: {count}"
         tooltip = f"Рефлексий в памяти: {count}"
         if recent:
             tooltip += "\n\nПоследние:\n" + "\n".join(f"  • {r[:80]}" for r in recent[:3])
-        self.memory.set_state(text, _C_INFO, tooltip)
+        self.memory.set_state(text, _C.info, tooltip)
 
     def set_mcp(self, connected: int, servers: list[str] | None = None) -> None:
         if connected <= 0:
-            self.mcp.set_state("— mcp", _C_OFF, "MCP не подключён")
+            self.mcp.set_state("— mcp", _C.off, "MCP не подключён")
             return
         text = f"🔌 mcp: {connected}"
         tooltip = f"Подключено MCP-серверов: {connected}"
@@ -480,11 +467,11 @@ class StatusDashboard(QWidget):
             tooltip += "\n\n" + "\n".join(f"  • {s}" for s in servers[:5])
             if len(servers) > 5:
                 tooltip += f"\n  … ещё {len(servers) - 5}"
-        self.mcp.set_state(text, _C_OK, tooltip)
+        self.mcp.set_state(text, _C.ok, tooltip)
 
     def set_freedom(self, level: str) -> None:
         icons = {"safe": "🔒", "research": "🔍", "development": "🛠", "open": "🌐"}
-        colors = {"safe": _C_OFF, "research": _C_INFO, "development": _C_OK, "open": _C_ERR}
+        colors = {"safe": _C.off, "research": _C.info, "development": _C.ok, "open": _C.danger}
         short = {"safe": "safe", "research": "research", "development": "dev", "open": "OPEN"}
         tooltips = {
             "safe": "safe — только чтение; shell/git/browser запрещены",
@@ -493,15 +480,15 @@ class StatusDashboard(QWidget):
             "open": "open — всё auto (shell ask_first, secrets никогда)",
         }
         if level not in icons:
-            self.freedom.set_state("— profile", _C_OFF, "freedom_level не задан")
+            self.freedom.set_state("— profile", _C.off, "freedom_level не задан")
             return
         self.freedom.set_state(f"{icons[level]} {short[level]}", colors[level], tooltips[level])
 
     def set_inbox(self, pending: int) -> None:
         if pending <= 0:
-            self.inbox.set_state("— inbox", _C_OFF, "Durable inbox пуст")
+            self.inbox.set_state("— inbox", _C.off, "Durable inbox пуст")
             return
-        color = _C_WARN if pending >= 5 else _C_INFO
+        color = _C.warning if pending >= 5 else _C.info
         text = f"📥 inbox: {pending}"
         tooltip = (
             f"{pending} незавершённых запросов.\n"
@@ -512,7 +499,7 @@ class StatusDashboard(QWidget):
 
     def set_git_branch(self, branch: str, commit_hash: str) -> None:
         if not branch:
-            self.git_branch.set_state("— git", _C_OFF, "Каталог не под git")
+            self.git_branch.set_state("— git", _C.off, "Каталог не под git")
             return
         text = f"🌿 {branch}"
         if commit_hash:
@@ -520,4 +507,4 @@ class StatusDashboard(QWidget):
         tooltip = f"Ветка: {branch}"
         if commit_hash:
             tooltip += f"\nhash: {commit_hash}"
-        self.git_branch.set_state(text, _C_INFO, tooltip)
+        self.git_branch.set_state(text, _C.info, tooltip)
