@@ -208,3 +208,59 @@ class TestProjectsRegistry:
         assert store.get_session(sid) is None
         assert store.get_history(sid) == []
 
+
+class TestSessionDetails134:
+    """13.4: пиннинг, счётчик сообщений и превью в `list_sessions`."""
+
+    def test_pinned_session_sorted_first(self, store: SessionStore) -> None:
+        old = store.create_session("global", title="Старый")
+        fresh = store.create_session("global", title="Свежий")
+        store.set_session_pinned(old, True)
+        sessions = store.list_sessions()
+        assert [s.id for s in sessions] == [old, fresh]
+        assert sessions[0].pinned is True
+        assert sessions[1].pinned is False
+        assert store.get_session(old) is not None
+        assert store.get_session(old).pinned is True  # type: ignore[union-attr]
+
+    def test_message_count_and_preview(self, store: SessionStore) -> None:
+        sid = store.create_session("global", title="Диалог", last_mode="agent")
+        store.save_message(sid, ChatMessage(role="user", content="первое сообщение"))
+        store.save_message(sid, ChatMessage(role="assistant", content="ответ ассистента"))
+        session = store.get_session(sid)
+        assert session is not None
+        assert session.message_count == 2
+        assert session.last_message_preview == "ответ ассистента"
+
+    def test_preview_from_parts_when_content_empty(self, store: SessionStore) -> None:
+        sid = store.create_session("global")
+        store.save_message(
+            sid,
+            ChatMessage(role="assistant", parts=[TextPart(text="из частей")]),
+        )
+        session = store.get_session(sid)
+        assert session is not None
+        assert session.last_message_preview == "из частей"
+
+    def test_migration_adds_pinned_column(self, tmp_path: Path) -> None:
+        db = tmp_path / "legacy.db"
+        with sqlite3.connect(db) as conn:
+            conn.execute(
+                "CREATE TABLE sessions (id TEXT PRIMARY KEY, project_path TEXT NOT NULL,"
+                " created_at TEXT NOT NULL, updated_at TEXT NOT NULL)"
+            )
+            conn.execute(
+                "CREATE TABLE messages (id INTEGER PRIMARY KEY AUTOINCREMENT,"
+                " session_id TEXT NOT NULL, role TEXT NOT NULL, content TEXT NOT NULL,"
+                " created_at TEXT NOT NULL)"
+            )
+            conn.execute("INSERT INTO sessions VALUES ('s1', 'global', '2024-01-01', '2024-01-02')")
+            conn.commit()
+        store = SessionStore(db)
+        with sqlite3.connect(db) as conn:
+            cols = {row[1] for row in conn.execute("PRAGMA table_info(sessions)")}
+        assert "pinned" in cols
+        sessions = store.list_sessions()
+        assert len(sessions) == 1
+        assert sessions[0].pinned is False
+        assert sessions[0].message_count == 0

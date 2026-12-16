@@ -1186,3 +1186,11 @@ uv run pytest --cov=agents --cov=core --cov=fs --cov=state --cov=tools --cov=ui 
     `current_colors()` читает её при каждом обращении — смена темы не оставляет
     цвета прошлой темы. QSS-классы: `primary`/`danger`/`flat`/`muted`/`link`/
     `pill-toggle`/`status-pill`/`chrome-container`/`mono-muted`.
+50. **Центр сессий 13.4.** Сайдбар — единственная точка управления чатами: тултип
+    «Создан/Обновлён/режим/сообщений/последнее», закрепление (`sessions.pinned`,
+    сортировка `pinned DESC, updated_at DESC`), F2-переименование, «Детали сессии…»,
+    экспорт и «Создать каталог из сессии», перемещение с созданием группы на лету.
+    `SessionManagerDialog` переименован в «Детали сессии» и не дублирует операции —
+    общие действия живут в `ui/session_actions.py`. `SessionInfo` несёт
+    `pinned`/`message_count`/`last_message_preview`, агрегаты считаются в
+    `list_sessions` подзапросами (без N+1).

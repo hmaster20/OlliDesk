@@ -262,6 +262,7 @@ class MainWindow(QMainWindow):
         sidebar.new_chat_requested.connect(self._new_chat)
         sidebar.new_chat_in_project_requested.connect(self._new_chat_in_project)
         sidebar.session_deleted.connect(self._on_sidebar_session_deleted)
+        sidebar.session_details_requested.connect(self._open_session_details)
         return sidebar
 
     def _create_left_panel(self) -> QWidget:
@@ -1969,6 +1970,18 @@ class MainWindow(QMainWindow):
         session_id = getattr(dlg, "_current_session_id", None)
         if session_id:
             self._load_session_by_id(session_id)
+
+    @Slot(str)
+    def _open_session_details(self, session_id: str) -> None:
+        """13.4: «Детали сессии» из контекстного меню сайдбара."""
+        from ui.dialogs.session_manager_dialog import SessionManagerDialog
+
+        dlg = SessionManagerDialog(self.session_store, self.chat_panel, self)
+        dlg._external_load = True  # noqa: SLF001
+        if not dlg.exec():
+            return
+        selected = getattr(dlg, "_current_session_id", None) or session_id
+        self._load_session_by_id(selected)
 
     def _load_session_by_id(self, session_id: str) -> None:
         """Загружает сессию и переключает каталог проекта при необходимости."""

@@ -27,6 +27,20 @@ from core import redaction
 
 _PARTS_ADAPTER: TypeAdapter[MessagePart] = TypeAdapter(MessagePart)
 
+# 13.4: единый SELECT для списка и одной сессии. Подзапросы считают сообщения
+# и достают превью последнего — без N+1 запросов на каждую строку сайдбара.
+_SESSION_COLUMNS = (
+    "s.id, s.project_path, s.created_at, s.updated_at, "
+    "COALESCE(s.title, ''), COALESCE(s.last_mode, ''), s.project_id, "
+    "COALESCE(p.name, ''), COALESCE(s.pinned, 0), "
+    "(SELECT COUNT(*) FROM messages m WHERE m.session_id = s.id), "
+    "(SELECT m.content FROM messages m WHERE m.session_id = s.id "
+    " ORDER BY m.created_at DESC, m.id DESC LIMIT 1), "
+    "(SELECT m.parts_json FROM messages m WHERE m.session_id = s.id "
+    " ORDER BY m.created_at DESC, m.id DESC LIMIT 1) "
+)
+_SESSION_FROM = " FROM sessions s LEFT JOIN projects p ON p.id = s.project_id "
+
 
 def _redact_parts(parts: list[MessagePart]) -> list[dict]:
     """Сериализует части, вырезая секреты из строковых значений (0.1.2).
@@ -79,6 +93,10 @@ class SessionInfo(BaseModel):
     last_mode: str = ""
     project_id: str | None = None
     project_name: str = ""
+    # 13.4: данные для тултипа/centering управления сессиями.
+    pinned: bool = False
+    message_count: int = 0
+    last_message_preview: str = ""
 
 
 class SessionStore:
@@ -96,7 +114,8 @@ class SessionStore:
                     id TEXT PRIMARY KEY,
                     project_path TEXT NOT NULL,
                     created_at TEXT NOT NULL,
-                    updated_at TEXT NOT NULL
+                    updated_at TEXT NOT NULL,
+                    pinned INTEGER NOT NULL DEFAULT 0
                 )
             """)
             conn.execute("""
@@ -142,6 +161,7 @@ class SessionStore:
                 ("title", "ALTER TABLE sessions ADD COLUMN title TEXT NOT NULL DEFAULT ''"),
                 ("last_mode", "ALTER TABLE sessions ADD COLUMN last_mode TEXT NOT NULL DEFAULT ''"),
                 ("project_id", "ALTER TABLE sessions ADD COLUMN project_id TEXT"),
+                ("pinned", "ALTER TABLE sessions ADD COLUMN pinned INTEGER NOT NULL DEFAULT 0"),
             ):
                 if col in session_cols:
                     continue
@@ -306,7 +326,15 @@ class SessionStore:
             conn.execute(
                 "INSERT INTO sessions (id, project_path, created_at, updated_at, title, last_mode, project_id) "
                 "VALUES (?, ?, ?, ?, ?, ?, ?)",
-                (session_id, project_path, now, now, (title or "").strip(), (last_mode or "").strip(), project_id),
+                (
+                    session_id,
+                    project_path,
+                    now,
+                    now,
+                    (title or "").strip(),
+                    (last_mode or "").strip(),
+                    project_id,
+                ),
             )
             conn.commit()
         logger.info(f"Создана сессия: {session_id}")
@@ -377,16 +405,49 @@ class SessionStore:
                 logger.warning(f"SessionStore: пропускаю невалидную part: {e}")
         return parts
 
+    @staticmethod
+    def _preview_text(content: str | None, parts_json: str | None, *, limit: int = 120) -> str:
+        """Однострочное превью последнего сообщения для тултипа (13.4)."""
+        text = (content or "").strip()
+        if not text and parts_json:
+            for part in SessionStore._parse_parts(parts_json):
+                part_text = getattr(part, "text", "")
+                if part_text and str(part_text).strip():
+                    text = str(part_text).strip()
+                    break
+        text = " ".join(text.split())
+        if len(text) > limit:
+            return text[: limit - 1].rstrip() + "…"
+        return text
+
+    @staticmethod
+    def _row_to_session(row: tuple) -> SessionInfo:
+        """Преобразует строку `_SESSION_COLUMNS` в `SessionInfo`."""
+        return SessionInfo(
+            id=row[0],
+            project_path=row[1],
+            created_at=datetime.fromisoformat(row[2]),
+            updated_at=datetime.fromisoformat(row[3]),
+            title=row[4] or "",
+            last_mode=row[5] or "",
+            project_id=row[6],
+            project_name=row[7] or "",
+            pinned=bool(row[8]),
+            message_count=int(row[9] or 0),
+            last_message_preview=SessionStore._preview_text(row[10], row[11]),
+        )
+
     def list_sessions(
         self,
         project_path: str | None = None,
         *,
         project_id: str | None = None,
     ) -> list[SessionInfo]:
-        """Список сессий (свежие первыми).
+        """Список сессий (закреплённые первыми, затем свежие).
 
         12.1: ``project_path`` фильтрует по каталогу, ``project_id`` — по
         логической группе чатов. Оба фильтра можно комбинировать.
+        13.4: сортировка ``pinned DESC, updated_at DESC`` и агрегаты сообщений.
         """
         where: list[str] = []
         params: list[str] = []
@@ -398,31 +459,16 @@ class SessionStore:
             params.append(project_id)
         where_sql = f" WHERE {' AND '.join(where)}" if where else ""
         query = (
-            "SELECT s.id, s.project_path, s.created_at, s.updated_at, "
-            "COALESCE(s.title, ''), COALESCE(s.last_mode, ''), s.project_id, "
-            "COALESCE(p.name, '') "
-            "FROM sessions s "
-            "LEFT JOIN projects p ON p.id = s.project_id"
-            f"{where_sql} "
-            "ORDER BY s.updated_at DESC"
+            "SELECT "
+            + _SESSION_COLUMNS
+            + _SESSION_FROM
+            + f"{where_sql} "
+            + "ORDER BY s.pinned DESC, s.updated_at DESC"
         )
         with sqlite3.connect(self.db_path) as conn:
-            cursor = conn.execute(query, params)
-            rows = cursor.fetchall()
+            rows = conn.execute(query, params).fetchall()
 
-        sessions = [
-            SessionInfo(
-                id=row[0],
-                project_path=row[1],
-                created_at=datetime.fromisoformat(row[2]),
-                updated_at=datetime.fromisoformat(row[3]),
-                title=row[4] or "",
-                last_mode=row[5] or "",
-                project_id=row[6],
-                project_name=row[7] or "",
-            )
-            for row in rows
-        ]
+        sessions = [self._row_to_session(row) for row in rows]
         logger.debug(f"Найдено сессий: {len(sessions)}")
         return sessions
 
@@ -574,28 +620,21 @@ class SessionStore:
     def get_session(self, session_id: str) -> SessionInfo | None:
         with sqlite3.connect(self.db_path) as conn:
             row = conn.execute(
-                """
-                SELECT s.id, s.project_path, s.created_at, s.updated_at,
-                       COALESCE(s.title, ''), COALESCE(s.last_mode, ''), s.project_id,
-                       COALESCE(p.name, '')
-                FROM sessions s
-                LEFT JOIN projects p ON p.id = s.project_id
-                WHERE s.id = ?
-                """,
+                "SELECT " + _SESSION_COLUMNS + _SESSION_FROM + "WHERE s.id = ?",
                 (session_id,),
             ).fetchone()
         if row is None:
             return None
-        return SessionInfo(
-            id=row[0],
-            project_path=row[1],
-            created_at=datetime.fromisoformat(row[2]),
-            updated_at=datetime.fromisoformat(row[3]),
-            title=row[4] or "",
-            last_mode=row[5] or "",
-            project_id=row[6],
-            project_name=row[7] or "",
-        )
+        return self._row_to_session(row)
+
+    def set_session_pinned(self, session_id: str, pinned: bool) -> None:
+        """13.4: закрепляет/открепляет чат (влияет на порядок в сайдбаре)."""
+        with sqlite3.connect(self.db_path) as conn:
+            conn.execute(
+                "UPDATE sessions SET pinned = ? WHERE id = ?",
+                (1 if pinned else 0, session_id),
+            )
+            conn.commit()
 
     def clear_session_messages(self, session_id: str) -> None:
         """Удаляет сообщения сессии, сохраняя саму сессию (12.4)."""

@@ -93,9 +93,7 @@ class TestSessionsSidebar:
         assert pid
         store.create_session(str(project_path), title="В каталоге")
         sidebar.refresh()
-        top_texts = [
-            sidebar.tree.topLevelItem(i).text(0) for i in range(sidebar.tree.topLevelItemCount())
-        ]
+        top_texts = [sidebar.tree.topLevelItem(i).text(0) for i in range(sidebar.tree.topLevelItemCount())]
         assert any("Repo" in t for t in top_texts)
 
     def test_search_filters_sessions(self, sidebar, store) -> None:
@@ -249,3 +247,93 @@ class TestGroupContextMenu:
         sidebar._delete_project(pid)  # noqa: SLF001
         assert store.get_project(pid) is not None
 
+
+class TestSessionCenter134:
+    """13.4: тултип, пиннинг, inline-переименование и move с новой группой."""
+
+    @staticmethod
+    def _session_item(sidebar, session_id):
+        for i in range(sidebar.tree.topLevelItemCount()):
+            top = sidebar.tree.topLevelItem(i)
+            for j in range(top.childCount()):
+                item = top.child(j)
+                if item.data(0, _ROLE_SESSION) == session_id:
+                    return item
+        return None
+
+    def test_tooltip_has_details_and_preview(self, sidebar, store) -> None:
+        sid = store.create_session("global", title="Подробный", last_mode="agent")
+        store.save_message(sid, ChatMessage(role="user", content="последний текст"))
+        sidebar.refresh()
+        item = self._session_item(sidebar, sid)
+        assert item is not None
+        tip = item.toolTip(0)
+        for fragment in ("Создан:", "Обновлён:", "Режим: Agent", "Сообщений: 1", "последний текст"):
+            assert fragment in tip
+
+    def test_pin_action_marks_and_sorts_session(self, sidebar, store, monkeypatch) -> None:
+        first = store.create_session("global", title="Первый")
+        second = store.create_session("global", title="Второй")
+        monkeypatch.setattr("ui.widgets.sessions_sidebar.QMenu", _FakeMenu)
+        sidebar._session_menu(first, QPoint(0, 0))  # noqa: SLF001
+        menu = _FakeMenu.last
+        assert menu is not None
+        assert "Закрепить" in menu.texts()
+        menu.callback("Закрепить")()
+        sidebar.refresh()
+        item = self._session_item(sidebar, first)
+        assert item is not None
+        assert "📌" in item.text(0)
+        chats = None
+        for i in range(sidebar.tree.topLevelItemCount()):
+            top = sidebar.tree.topLevelItem(i)
+            if top.data(0, _ROLE_PROJECT) == "":
+                chats = top
+        assert chats is not None
+        order = [chats.child(j).data(0, _ROLE_SESSION) for j in range(chats.childCount())]
+        assert order == [first, second]
+        monkeypatch.setattr("ui.widgets.sessions_sidebar.QMenu", _FakeMenu)
+        sidebar._session_menu(first, QPoint(0, 0))  # noqa: SLF001
+        assert _FakeMenu.last is not None
+        assert "Открепить" in _FakeMenu.last.texts()
+
+    def test_inline_rename_commits(self, sidebar, store) -> None:
+        sid = store.create_session("global", title="Старый чат")
+        sidebar.refresh()
+        item = self._session_item(sidebar, sid)
+        assert item is not None
+        prefix = str(item.data(0, Qt.ItemDataRole.UserRole + 3))
+        item.setText(0, f"{prefix}Новый чат")
+        sidebar._on_item_changed(item, 0)  # noqa: SLF001
+        assert store.get_session(sid) is not None
+        assert store.get_session(sid).title == "Новый чат"  # type: ignore[union-attr]
+        assert item.text(0).endswith("Новый чат")
+
+    def test_session_menu_has_details_and_directory(self, sidebar, store, monkeypatch) -> None:
+        sid = store.create_session("global", title="Меню")
+        monkeypatch.setattr("ui.widgets.sessions_sidebar.QMenu", _FakeMenu)
+        sidebar._session_menu(sid, QPoint(0, 0))  # noqa: SLF001
+        menu = _FakeMenu.last
+        assert menu is not None
+        texts = menu.texts()
+        assert "Детали сессии…" in texts
+        assert "Создать каталог из сессии…" in texts
+        received: list[str] = []
+        sidebar.session_details_requested.connect(received.append)
+        menu.callback("Детали сессии…")()
+        assert received == [sid]
+
+    def test_move_creates_group_on_the_fly(self, sidebar, store, monkeypatch) -> None:
+        sid = store.create_session("global", title="Перемещаемый")
+        monkeypatch.setattr(
+            "ui.widgets.sessions_sidebar.QInputDialog.getItem",
+            lambda *a, **k: ("＋ Новая группа…", True),
+        )
+        monkeypatch.setattr(
+            "ui.widgets.sessions_sidebar.QInputDialog.getText",
+            lambda *a, **k: ("Свежая группа", True),
+        )
+        sidebar._move_session(sid)  # noqa: SLF001
+        session = store.get_session(sid)
+        assert session is not None
+        assert session.project_name == "Свежая группа"

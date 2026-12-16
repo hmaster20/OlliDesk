@@ -1303,12 +1303,13 @@ _detect_and_load_slm`; `set_project_root → QTimer(1500, _ensure_orchestrator)`
       (`status_dashboard`/`reasoning_panel`/`research_passport`/`live_events`/
       `pipeline_selectors`) → токены; расширить `test_theme_tokens_no_hardcode.py`.
       Тесты: `tests/ui/test_theme_tokens_no_hardcode.py`, `tests/ui/test_theme_tokens.py`.
-- [ ] **Этап 4 — Сессии: один центр (P1/P2):** тултип «Создан/Обновлён/режим/размер»;
+- [x] **Этап 4 — Сессии: один центр (P1/P2):** тултип «Создан/Обновлён/режим/размер»;
       пиннинг сессий (`sessions.pinned` + миграция, сортировка `pinned DESC, updated_at DESC`);
       `COUNT(messages)`; превью последнего сообщения; решить судьбу
       `SessionManagerDialog` (перенести экспорт/«Создать каталог из сессии» в меню
       сайдбара, модалку убрать/оставить «Детали»); inline-переименование (F2);
       «Переместить» с созданием группы на лету.
+      Тесты: `tests/state/test_session_store.py`, `tests/ui/test_sessions_sidebar.py`.
 - [ ] **Этап 5 — Модели: один селектор, 1М по умолчанию (P1/P2):** единый «Модель чата»
       в композере; `2M`/planner/analyst — под «Расширенный режим (2 модели)» в ⚙;
       `_client_and_model`/`model_fact_pill` = единый источник правды; роли моделей в ⚙;

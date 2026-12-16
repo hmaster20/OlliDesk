@@ -13,12 +13,10 @@
 
 from __future__ import annotations
 
-from pathlib import Path
-
 from loguru import logger
 from PySide6.QtCore import Qt, Signal, Slot
+from PySide6.QtGui import QKeyEvent
 from PySide6.QtWidgets import (
-    QFileDialog,
     QHBoxLayout,
     QInputDialog,
     QLabel,
@@ -32,11 +30,34 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from core.chat_export import export_to_html, export_to_markdown
 from state.session_store import SessionStore
+from ui.session_actions import (
+    create_directory_from_session,
+    export_session,
+)
+from ui.session_actions import (
+    session_title as _session_title_of,
+)
 
 _ROLE_SESSION = Qt.ItemDataRole.UserRole
 _ROLE_PROJECT = Qt.ItemDataRole.UserRole + 1
+_ROLE_TITLE = Qt.ItemDataRole.UserRole + 2
+_ROLE_PREFIX = Qt.ItemDataRole.UserRole + 3
+_ROLE_SUFFIX = Qt.ItemDataRole.UserRole + 4
+
+
+class _SessionTree(QTreeWidget):
+    """13.4: F2 открывает inline-переименование выбранного чата."""
+
+    rename_requested = Signal(QTreeWidgetItem)
+
+    def keyPressEvent(self, event: QKeyEvent) -> None:
+        if event.key() == Qt.Key.Key_F2:
+            item = self.currentItem()
+            if item is not None and item.data(0, _ROLE_SESSION):
+                self.rename_requested.emit(item)
+                return
+        super().keyPressEvent(event)
 
 
 class SessionsSidebar(QWidget):
@@ -46,6 +67,7 @@ class SessionsSidebar(QWidget):
     new_chat_requested = Signal()
     new_chat_in_project_requested = Signal(str)  # project_id
     session_deleted = Signal(str)
+    session_details_requested = Signal(str)  # 13.4: «Детали сессии»
 
     def __init__(self, session_store: SessionStore, parent: QWidget | None = None) -> None:
         super().__init__(parent)
@@ -89,7 +111,7 @@ class SessionsSidebar(QWidget):
         self.search_edit.textChanged.connect(self._on_search_changed)
         layout.addWidget(self.search_edit)
 
-        self.tree = QTreeWidget()
+        self.tree = _SessionTree()
         self.tree.setHeaderHidden(True)
         self.tree.setIndentation(12)
         self.tree.setRootIsDecorated(True)
@@ -97,6 +119,9 @@ class SessionsSidebar(QWidget):
         self.tree.customContextMenuRequested.connect(self._show_context_menu)
         self.tree.itemActivated.connect(self._on_item_activated)
         self.tree.itemClicked.connect(self._on_item_activated)
+        # 13.4: inline-переименование по F2 и коммит результата.
+        self.tree.rename_requested.connect(self._start_inline_rename)
+        self.tree.itemChanged.connect(self._on_item_changed)
         layout.addWidget(self.tree, stretch=1)
 
     # ------------------------------------------------------------------
@@ -183,14 +208,68 @@ class SessionsSidebar(QWidget):
         haystack = f"{title or ''} {project_path or ''}".lower()
         return self._search_text in haystack
 
+    @staticmethod
+    def _session_tooltip(session) -> str:
+        """13.4: «Создан/Обновлён/режим/размер» + превью последнего сообщения."""
+        modes = {"chat": "Chat", "plan": "Plan", "agent": "Agent"}
+        mode = modes.get(session.last_mode, session.last_mode or "—")
+        lines = [
+            f"Каталог: {session.project_path or 'global'}",
+            f"Создан: {session.created_at:%d.%m.%Y %H:%M}",
+            f"Обновлён: {session.updated_at:%d.%m.%Y %H:%M}",
+            f"Режим: {mode}",
+            f"Сообщений: {session.message_count}",
+        ]
+        if session.last_message_preview:
+            lines.append(f"Последнее: {session.last_message_preview}")
+        if session.pinned:
+            lines.append("📌 Закреплён")
+        return "\n".join(lines)
+
     def _make_session_item(self, session) -> QTreeWidgetItem:
         title = (session.title or "").strip() or "Без названия"
         icon = "🤖" if session.last_mode == "agent" else "💬"
-        item = QTreeWidgetItem([f"{icon} {title}"])
+        prefix = f"{icon} "
+        suffix = " 📌" if session.pinned else ""
+        item = QTreeWidgetItem([f"{prefix}{title}{suffix}"])
         item.setData(0, _ROLE_SESSION, session.id)
-        tooltip = f"{session.project_path}\n{session.updated_at:%d.%m.%Y %H:%M}"
-        item.setToolTip(0, tooltip)
+        item.setData(0, _ROLE_TITLE, title)
+        item.setData(0, _ROLE_PREFIX, prefix)
+        item.setData(0, _ROLE_SUFFIX, suffix)
+        item.setToolTip(0, self._session_tooltip(session))
+        item.setFlags(item.flags() | Qt.ItemFlag.ItemIsEditable)
         return item
+
+    @Slot(QTreeWidgetItem, int)
+    def _on_item_changed(self, item: QTreeWidgetItem, column: int) -> None:
+        """Коммит inline-переименования (F2), без рекурсивной перерисовки."""
+        if column != 0 or self.tree.signalsBlocked():
+            return
+        session_id = item.data(0, _ROLE_SESSION)
+        if not session_id:
+            return
+        prefix = str(item.data(0, _ROLE_PREFIX) or "")
+        suffix = str(item.data(0, _ROLE_SUFFIX) or "")
+        old_title = str(item.data(0, _ROLE_TITLE) or "")
+        text = item.text(0).strip()
+        if text.startswith(prefix):
+            text = text[len(prefix) :]
+        if suffix and text.endswith(suffix):
+            text = text[: -len(suffix)]
+        title = text.strip()
+        if not title or title == old_title:
+            title = old_title or "Без названия"
+        else:
+            self._store.rename_session(str(session_id), title)
+            item.setData(0, _ROLE_TITLE, title)
+        self.tree.blockSignals(True)
+        item.setText(0, f"{prefix}{title}{suffix}")
+        self.tree.blockSignals(False)
+
+    @Slot(QTreeWidgetItem)
+    def _start_inline_rename(self, item: QTreeWidgetItem) -> None:
+        self.tree.setCurrentItem(item)
+        self.tree.editItem(item, 0)
 
     def _apply_active_highlight(self) -> None:
         if self._active_session_id is None:
@@ -238,9 +317,21 @@ class SessionsSidebar(QWidget):
             self._group_menu(project_id, pos)
 
     def _session_menu(self, session_id: str, pos) -> None:
+        session = self._store.get_session(session_id)
+        pinned = bool(session and session.pinned)
         menu = QMenu(self)
         menu.addAction("Переименовать…", lambda: self._rename_session(session_id))
-        menu.addAction("Экспортировать…", lambda: self._export_session(session_id))
+        menu.addAction(
+            "Закрепить" if not pinned else "Открепить",
+            lambda: self._set_session_pinned(session_id, not pinned),
+        )
+        menu.addAction("Детали сессии…", lambda: self.session_details_requested.emit(session_id))
+        menu.addSeparator()
+        menu.addAction("Экспортировать…", lambda: export_session(self._store, session_id, self))
+        menu.addAction(
+            "Создать каталог из сессии…",
+            lambda: create_directory_from_session(self._store, session_id, self),
+        )
         menu.addAction("Переместить в проект…", lambda: self._move_session(session_id))
         menu.addSeparator()
         menu.addAction("Очистить историю…", lambda: self._clear_history(session_id))
@@ -280,10 +371,12 @@ class SessionsSidebar(QWidget):
         menu.exec(self.tree.viewport().mapToGlobal(pos))
 
     def _session_title(self, session_id: str) -> str:
-        session = self._store.get_session(session_id)
-        if session is None:
-            return session_id
-        return (session.title or "").strip() or session_id
+        return _session_title_of(self._store, session_id)
+
+    def _set_session_pinned(self, session_id: str, pinned: bool) -> None:
+        """13.4: закрепление чата; сортировку задаёт `SessionStore`."""
+        self._store.set_session_pinned(session_id, pinned)
+        self.refresh()
 
     def _rename_session(self, session_id: str) -> None:
         current = self._session_title(session_id)
@@ -315,8 +408,7 @@ class SessionsSidebar(QWidget):
         answer = QMessageBox.question(
             self,
             "Расформировать группу",
-            f"Расформировать группу «{project.get('name')}»?\n"
-            "Чаты останутся, но без группы.",
+            f"Расформировать группу «{project.get('name')}»?\nЧаты останутся, но без группы.",
         )
         if answer != QMessageBox.StandardButton.Yes:
             return
@@ -331,8 +423,7 @@ class SessionsSidebar(QWidget):
         answer = QMessageBox.question(
             self,
             "Удалить группу",
-            f"Удалить группу «{project.get('name')}» и все её чаты ({len(sessions)})?\n"
-            "Действие необратимо.",
+            f"Удалить группу «{project.get('name')}» и все её чаты ({len(sessions)})?\nДействие необратимо.",
         )
         if answer != QMessageBox.StandardButton.Yes:
             return
@@ -372,50 +463,36 @@ class SessionsSidebar(QWidget):
             self.session_chosen.emit(session_id)
 
     def _move_session(self, session_id: str) -> None:
+        """13.4: перемещение с созданием группы на лету."""
         projects = self._store.list_projects()
-        labels = ["Без проекта"] + [f"📁 {p['name']}" for p in projects]
+        labels = ["Без проекта"] + [f"📁 {p['name']}" for p in projects] + ["＋ Новая группа…"]
+        session = self._store.get_session(session_id)
+        current = 0
+        for index, project in enumerate(projects):
+            if session is not None and project["id"] == session.project_id:
+                current = index + 1
         choice, ok = QInputDialog.getItem(
             self,
             "Переместить чат",
             "Проект:",
             labels,
-            0,
+            current,
             False,
         )
         if not ok:
             return
         index = labels.index(choice)
-        project_id = None if index == 0 else str(projects[index - 1]["id"])
+        if index == len(labels) - 1:
+            name, accepted = QInputDialog.getText(self, "Новая группа", "Название группы чатов:")
+            if not accepted or not name.strip():
+                return
+            project_id = self._store.create_project(name.strip())
+        elif index == 0:
+            project_id = None
+        else:
+            project_id = str(projects[index - 1]["id"])
         self._store.set_session_project(session_id, project_id)
         self.refresh()
-
-    def _export_session(self, session_id: str) -> None:
-        history = self._store.get_history(session_id, limit=1000)
-        if not history:
-            QMessageBox.information(self, "Экспорт", "Сессия пуста.")
-            return
-        path, _ = QFileDialog.getSaveFileName(
-            self,
-            "Экспортировать чат",
-            f"{session_id}.md",
-            "Markdown (*.md);;HTML (*.html);;Text (*.txt)",
-        )
-        if not path:
-            return
-        target = Path(path)
-        try:
-            title = f"Чат {self._session_title(session_id)}"
-            if target.suffix.lower() == ".html":
-                content = export_to_html(history, title=title)
-            elif target.suffix.lower() == ".txt":
-                content = "\n".join(f"[{m.role.upper()}] {m.content}\n" for m in history)
-            else:
-                content = export_to_markdown(history, title=title)
-            target.write_text(content, encoding="utf-8")
-            QMessageBox.information(self, "Готово", f"Экспорт в {target}")
-        except OSError as e:
-            logger.exception("Не удалось экспортировать сессию")
-            QMessageBox.critical(self, "Ошибка", f"Не удалось сохранить:\n{e}")
 
 
 __all__ = ["SessionsSidebar"]
