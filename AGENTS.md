@@ -557,13 +557,14 @@ MainWindow (QMainWindow, ui/main_window.py) — корень композици�
 | `ui/file_tree_controller.py` | `FileTreeController`: `QTreeView` + `GitStatusDelegate` + файловые операции. Сигналы: `file_open_requested`, `file_renamed`, `file_deleted`, `branch_changed`, `file_diff_requested` |
 | `ui/indexing_controller.py` | `IndexingThread` + `ProjectState` + `IndexingController`. **2.3-мин**: `IndexingThread` ведёт kill-safe `QProcess`-воркер (`ui/indexing_worker.py`) и применяет чанки к `VectorStore` (эмбеддинги/ChromaDB — основной процесс). Протокол JSON Lines через временные файлы (`--input`/`--output`), не stdout: frozen-GUI может быть без stdout. Отмена — `request_cancel()` + `QProcess.kill()`. Сигналы: `progress`, `finished`, `error`, `summary`; `state_ready` из воркера. **11.3**: `ProjectState` хранит `schema_version` (`INDEX_SCHEMA_VERSION`); при несовпадении `load` отдаёт пустое состояние, а `configure` очищает `VectorStore` (`asyncio.run(clear())`) — полная переиндексация |
 | `ui/indexing_worker.py` | **2.3-мин** Процесс-воркер индексации: `run_worker(stdin, stdout)`, `main(argv)` (`--input/--output`), `index_config_payload`, `encode_state`/`decode_state`. Выполняет скан/чтение/извлечение/чанкинг; сообщения `plan` → `file` → `done`/`error`. Запуск: `python -m ui.indexing_worker` (source) или `OlliDesk --index-worker` (frozen, ветка в `main.py`) |
-| `ui/menus.py` | `AppMenuBar` — меню + Recent Projects + тумблеры + профили; `set_config()`, `set_recent_projects()`, `_refresh_profiles_menu()`. Новые пункты: `export_chat_requested`, `profile_selected`, `profile_editor_requested`, `benchmark_requested`, `command_palette_requested`, `permissions_requested`, `memory_requested` |
+| `ui/menus.py` | `AppMenuBar` — меню + Recent Projects + тумблеры + профили; `set_config()`, `set_recent_projects()`, `_refresh_profiles_menu()`. Сигналы: `export_chat_requested`, `profile_selected`, `profile_editor_requested`, `benchmark_requested`, `command_palette_requested`, `permissions_requested`, `memory_requested`, `agent_settings_requested`, `hotkeys_requested`. **13.7**: View разбит на «Панели / Модели / Инструменты / Настройки»; «Подтверждать запросы в интернет (пока не действует)» отключён; меню статус-бара строится из `ui.status_pills` |
 | `ui/command_registry.py` | `CommandRegistry`, `PaletteCommand` |
+| `ui/status_pills.py` | **13.7** единый список id статус-пилюль: `STATUS_PILL_GROUPS`, `STATUS_PILL_LABELS`, `STATUS_PILL_IDS`. Импортируют `ui/menus.py` и `ui/widgets/status_dashboard.py`; новый id добавляется только здесь |
 | `ui/theme.py` | `ColorTokens`/`TypographyTokens`/`SpacingTokens`/`RadiusTokens`, `_build_qss`, `DARK_STYLESHEET`/`LIGHT_STYLESHEET`, `get_colors`, `get_stylesheet` |
 | `ui/widgets/auto_scroll.py` | `AutoScrollArea`: sticky-to-bottom с порогом 32 px, кнопка «▼ Вниз» |
 | `ui/widgets/chat_model_selector.py` | **13.5** `ChatModelSelector` — единый «Модель чата»: SLM + Ollama в одном ComboBox, сигнал `chat_model_selected(kind, model_id)`, `set_models`, `current_selection`, `select`, `sync_loaded`. Не загружает веса |
 | `ui/widgets/path_completer.py` | **13.6** `suggest_paths()` (диски → подпапки/файлы, `dir`/`file`/`path`) + `PathPopup` (QListView-пopup, `path_selected`, ↑/↓/Enter/Esc). Вставку текста делает ChatPanel, не QCompleter: `\` не считается символом слова в QTextEdit |
-| `ui/widgets/status_dashboard.py` | `StatusDashboard`: backend/pipeline/tok/s/RAG/tools/budget/cache/coder/browser/search/git/memory/mcp/freedom/inbox/activity/events. Методы: `set_activity_state`, `set_last_event_tooltip`, `set_backend`, `set_pipeline`, `set_perf` (tok/s + cache), `set_rag`, `set_tools_active`, `set_budget`, `set_finish_reason`, `set_coder`, `set_net` (браузер + поиск), `set_git_branch`, `set_memory`, `set_mcp`, `set_freedom`, `set_inbox`, `set_event_count`. **12.4**: `_MODE_PILLS`/`set_mode` — mode-aware набор (Chat: activity/backend/perf/net/events; Agent: + pipeline/rag/tools/budget/coder/git/memory/mcp/freedom/inbox); `_refresh_visibility` скрывает пилюли вне режима, отключённые и пустые «—»; пилюля «📡 N» → `events_toggle_requested`; `_PillLabel.current_text`/`state_changed` |
+| `ui/widgets/status_dashboard.py` | `StatusDashboard`: backend/pipeline/tok/s/RAG/tools/budget/cache/coder/browser/search/git/memory/mcp/freedom/inbox/activity/events. Методы: `set_activity_state`, `set_last_event_tooltip`, `set_backend`, `set_pipeline`, `set_perf` (tok/s + cache), `set_rag`, `set_tools_active`, `set_budget`, `set_finish_reason`, `set_coder`, `set_net` (браузер + поиск), `set_git_branch`, `set_memory`, `set_mcp`, `set_freedom`, `set_inbox`, `set_event_count`. **12.4**: `_MODE_PILLS`/`set_mode` — mode-aware набор (Chat: activity/backend/perf/net/events; Agent: + pipeline/rag/tools/budget/coder/git/memory/mcp/freedom/inbox); `_refresh_visibility` скрывает пилюли вне режима, отключённые и пустые «—»; пилюля «📡 N» → `events_toggle_requested`; `_PillLabel.current_text`/`state_changed`. **13.7**: `agent` = `set(STATUS_PILL_IDS)` из `ui.status_pills` (меню = дашборд) |
 | `ui/widgets/pipeline_selectors.py` | `PipelineSelectors`: ComboBox planner/analyst + «⋯» + индикатор состояния. **9.3.2**: `_apply_coder_highlight` — bold+цвет coder-моделей в `development`, иконки ролей, `set_recommended_model`, `set_active_profile` |
 | `ui/widgets/profiles_selector.py` | `ProfilesSelector`: ComboBox профилей |
 | `ui/widgets/command_completer.py` | `CommandCompleter`: QCompleter для `@`-команд (9.5.4) |
@@ -588,6 +589,7 @@ MainWindow (QMainWindow, ui/main_window.py) — корень композици�
 | `ui/dialogs/benchmark_dialog.py` | Замеры производительности (TTFT, tok/s, load), экспорт CSV/Markdown (4.7.B); поля n_ctx / SLM-устройство / KV-кэш для A/B и сетки окон |
 | `ui/dialogs/document_preview_dialog.py` | Предпросмотр извлечённого текста (9.4.8); OCR-кнопка при пустом тексте |
 | `ui/dialogs/export_chat_dialog.py` | Экспорт чата (MD/HTML) |
+| `ui/dialogs/hotkeys_dialog.py` | **13.7** `HotkeysDialog` — «Горячие клавиши» из `CommandRegistry`: только команды с `shortcut`, сортировка по разделу/названию, `fill()`/`shortcut_rows()`; таблица стилизуется глобальным QSS |
 | `ui/dialogs/profile_editor_dialog.py` | Редактор профилей (9.4); `freedom_level` с предупреждением для `open` (9.12) |
 | `ui/dialogs/permissions_dashboard.py` | **9.10**: `PermissionsDashboard` — 4 вкладки (по профилям, по capabilities, audit, объяснение блокировки); reset session overrides |
 | `ui/dialogs/memory_dialog.py` | **4.3**: `MemoryDialog` — рефлексии/решения/настройки; поиск, удаление, экспорт |
@@ -929,7 +931,7 @@ uv run pytest --cov=agents --cov=core --cov=fs --cov=state --cov=tools --cov=ui 
   `test_index_schema_version.py` (11.3), `test_task_manager.py` (2.3),
   `test_intent_router_panel.py` (4.7.I), `test_stage13_correctness.py` (13.1),
   `test_stage13_layout.py` (13.2), `test_model_selector_single.py` (13.5),
-  `test_path_completion.py` (13.6).
+  `test_path_completion.py` (13.6), `test_menu_groups.py` (13.7).
 - **tests/bench:** `test_coding_bench.py` (10.5).
 
 Новый код без теста — неоконченная работа; особенно для `Orchestrator`, `ModelPool`,
@@ -1215,3 +1217,14 @@ uv run pytest --cov=agents --cov=core --cov=fs --cov=state --cov=tools --cov=ui 
     `\` ломает границы «слова» в QTextEdit. `PATH_HINT` — общий источник
     подсказки про пути в placeholder. Выбор пути не запускает индексацию
     и не загружает модель — только подставляет текст.
+53. **Меню 13.7.** `Вид` разбит на подменю «Панели / Модели / Инструменты /
+    Настройки»; палитра команд (`Ctrl+Shift+P`) и настройки агента (`Ctrl+,`)
+    доступны из меню и из палитры. Help → «Горячие клавиши» открывает
+    `HotkeysDialog`, который берёт команды с `shortcut` из того же
+    `CommandRegistry`, что и палитра (новую hotkey регистрируем в
+    `MainWindow._register_palette_commands`). Тумблер «Подтверждать запросы
+    в интернет» отключён и подписан «(пока не действует)»: `effective_policy`
+    его не применяет (см. п.30). Идентификаторы/подписи/группы пилюль — только
+    в `ui/status_pills.py`; `StatusDashboard._MODE_PILLS["agent"]` равен полному
+    списку, а меню строится из тех же констант. Новые пилюли добавлять только
+    через единый список, иначе тест `test_menu_groups.py` упадёт.

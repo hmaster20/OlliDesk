@@ -1,10 +1,11 @@
 """Единая приборная панель для статус-бара.
 
-14 плиток в трёх группах; каждая — кликабельный pill с tooltip'ом.
+15 пилюль в трёх группах; каждая — кликабельный pill с tooltip'ом.
 Видимость управляется правым кликом по панели (контекстное меню);
 сигнал ``pill_visibility_changed(str, bool)`` пробрасывается в
 MainWindow, который сохраняет ``hidden_status_pills`` в конфиг и
-синхронизирует меню «Вид → Элементы статус-бара».
+синхронизирует меню «Вид → Панели → Элементы статус-бара».
+Идентификаторы пилюль — в ``ui.status_pills`` (единый список с меню, 13.7).
 
 Основное:
   * activity — 💤 idle / 🤔 думает / 🔧 tool / ✍️ стрим / ❌ ошибка / ⏹ стоп;
@@ -38,6 +39,7 @@ from PySide6.QtCore import Qt, QTimer, Signal, Slot
 from PySide6.QtGui import QMouseEvent
 from PySide6.QtWidgets import QHBoxLayout, QLabel, QMenu, QSizePolicy, QWidget
 
+from ui.status_pills import STATUS_PILL_IDS
 from ui.theme import SEMANTIC as _C
 
 
@@ -126,25 +128,10 @@ class StatusDashboard(QWidget):
         }
 
     # 12.4: наборы пилюль по режиму. Chat — диалог; Agent — инструменты/парк.
+    # 13.7: agent = единый список из ui.status_pills (меню и дашборд синхронны).
     _MODE_PILLS: dict[str, set[str]] = {
         "chat": {"activity", "backend", "perf", "net", "events"},
-        "agent": {
-            "activity",
-            "backend",
-            "pipeline",
-            "perf",
-            "rag",
-            "tools",
-            "budget",
-            "coder",
-            "net",
-            "git_branch",
-            "memory",
-            "mcp",
-            "freedom",
-            "inbox",
-            "events",
-        },
+        "agent": set(STATUS_PILL_IDS),
     }
 
     def __init__(self, parent: QWidget | None = None) -> None:

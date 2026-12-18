@@ -33,6 +33,7 @@ from PySide6.QtGui import QAction, QKeySequence
 from PySide6.QtWidgets import QMenu, QMenuBar
 
 from core.config import AppConfig, save_config
+from ui.status_pills import STATUS_PILL_GROUPS, STATUS_PILL_LABELS
 
 
 class AppMenuBar(QMenuBar):
@@ -62,6 +63,7 @@ class AppMenuBar(QMenuBar):
     edit_iterations_requested = Signal()
     # Палитра команд (Ctrl+Shift+P).
     command_palette_requested = Signal()
+    agent_settings_requested = Signal()
     profile_selected = Signal(str)  # profile_id
     profile_editor_requested = Signal()
     permissions_requested = Signal()
@@ -69,6 +71,7 @@ class AppMenuBar(QMenuBar):
 
     # --- Help ---
     run_wizard_requested = Signal()
+    hotkeys_requested = Signal()
     about_requested = Signal()
 
     def __init__(self, config: AppConfig, parent=None) -> None:
@@ -112,10 +115,16 @@ class AppMenuBar(QMenuBar):
 
         file_menu.addSeparator()
 
-        self.confirm_web_search_action = QAction("Подтверждать запросы в интернет", self)
+        # 13.7: тумблер хранится в конфиге, но effective_policy его пока не
+        # учитывает (см. AGENTS.md §12 п.30) — показываем честно как no-op.
+        self.confirm_web_search_action = QAction("Подтверждать запросы в интернет (пока не действует)", self)
         self.confirm_web_search_action.setCheckable(True)
         self.confirm_web_search_action.setChecked(self._read_confirm_web_search())
-        self.confirm_web_search_action.toggled.connect(self._on_confirm_web_search_toggled)
+        self.confirm_web_search_action.setEnabled(False)
+        self.confirm_web_search_action.setToolTip(
+            "Настройка сохранена в конфиге, но Policy Engine пока её не применяет. "
+            "Подтверждение web_search в CHAT управляется chat_auto_tools/session_overrides."
+        )
         file_menu.addAction(self.confirm_web_search_action)
 
         settings = QAction("&Настройки…", self)
@@ -130,48 +139,63 @@ class AppMenuBar(QMenuBar):
         file_menu.addAction(exit_action)
 
     def _build_view_menu(self) -> None:
+        # 13.7: четыре группы вместо длинного плоского списка.
         view_menu = self.addMenu("&Вид")
+        panels_menu = view_menu.addMenu("&Панели")
+        models_menu = view_menu.addMenu("&Модели")
+        tools_menu = view_menu.addMenu("&Инструменты")
+        settings_menu = view_menu.addMenu("&Настройки")
 
+        # --- Панели ---
         show_chat = QAction("Показать вкладку &Чат", self)
         show_chat.setShortcut(QKeySequence("Ctrl+Shift+C"))
         show_chat.triggered.connect(self.show_chat_requested.emit)
-        view_menu.addAction(show_chat)
+        panels_menu.addAction(show_chat)
 
         show_editor = QAction("Показать вкладку &Редактор", self)
         show_editor.setShortcut(QKeySequence("Ctrl+Shift+E"))
         show_editor.triggered.connect(self.show_editor_requested.emit)
-        view_menu.addAction(show_editor)
-
-        # 13.2: палитра команд доступна из меню, а не только невидимым shortcut.
-        palette = QAction("&Палитра команд…", self)
-        palette.setShortcut(QKeySequence("Ctrl+Shift+P"))
-        palette.setShortcutContext(Qt.ShortcutContext.ApplicationShortcut)
-        palette.triggered.connect(self.command_palette_requested.emit)
-        view_menu.addAction(palette)
+        panels_menu.addAction(show_editor)
 
         self.project_structure_action = QAction("Показать/скрыть &структуру каталога", self)
         self.project_structure_action.setShortcut(QKeySequence("F4"))
         self.project_structure_action.setCheckable(True)
         self.project_structure_action.setChecked(False)
         self.project_structure_action.toggled.connect(self.project_structure_toggled.emit)
-        view_menu.addAction(self.project_structure_action)
+        panels_menu.addAction(self.project_structure_action)
 
-        view_menu.addSeparator()
+        # 13.7: палитра команд — частое действие, рядом с панелями.
+        palette = QAction("&Палитра команд…", self)
+        palette.setShortcut(QKeySequence("Ctrl+Shift+P"))
+        palette.setShortcutContext(Qt.ShortcutContext.ApplicationShortcut)
+        palette.triggered.connect(self.command_palette_requested.emit)
+        panels_menu.addAction(palette)
 
-        theme = QAction("Переключить тему (тёмная / светлая)", self)
-        theme.setShortcut(QKeySequence("Ctrl+T"))
-        theme.triggered.connect(self.theme_toggle_requested.emit)
-        view_menu.addAction(theme)
+        panels_menu.addSeparator()
 
-        view_menu.addSeparator()
+        # Элементы статус-бара: id/подписи из единого списка ui.status_pills.
+        self.status_menu = panels_menu.addMenu("Элементы статус-бара")
+        self._status_actions = {}
+        for g_name, keys in STATUS_PILL_GROUPS.items():
+            self.status_menu.addSection(g_name)
+            for k in keys:
+                act = QAction(STATUS_PILL_LABELS.get(k, k), self)
+                act.setCheckable(True)
+                act.setChecked(k not in self._config.hidden_status_pills)
+                act.triggered.connect(
+                    lambda checked, pid=k: self.toggle_status_pill_requested.emit(pid, checked)
+                )
+                self.status_menu.addAction(act)
+                self._status_actions[k] = act
 
+        # --- Модели ---
         manage_models = QAction("Управление моделями Ollama…", self)
         manage_models.triggered.connect(self.manage_models_requested.emit)
-        view_menu.addAction(manage_models)
+        models_menu.addAction(manage_models)
 
         slm_models = QAction("Локальные модели (SLM)…", self)
         slm_models.triggered.connect(self.slm_models_requested.emit)
-        view_menu.addAction(slm_models)
+        models_menu.addAction(slm_models)
 
         # Замер производительности.
         benchmark_action = QAction("Замер производительности…", self)
@@ -181,7 +205,7 @@ class AppMenuBar(QMenuBar):
             "CSV / Markdown для docs/BENCHMARK.md."
         )
         benchmark_action.triggered.connect(self.benchmark_requested.emit)
-        view_menu.addAction(benchmark_action)
+        models_menu.addAction(benchmark_action)
 
         preload_pipeline = QAction("Предзагрузить 2-model pipeline", self)
         preload_pipeline.setToolTip(
@@ -190,34 +214,12 @@ class AppMenuBar(QMenuBar):
             "проект и две разные установленные модели."
         )
         preload_pipeline.triggered.connect(self.preload_pipeline_requested.emit)
-        view_menu.addAction(preload_pipeline)
+        models_menu.addAction(preload_pipeline)
 
-        view_menu.addSeparator()
-
-        edit_prompts = QAction("Редактор промптов и ролей…", self)
-        edit_prompts.triggered.connect(self.edit_prompts_requested.emit)
-        view_menu.addAction(edit_prompts)
-
-        view_menu.addSeparator()
-
+        # --- Инструменты ---
         manage_sessions = QAction("Менеджер сессий…", self)
         manage_sessions.triggered.connect(self.manage_sessions_requested.emit)
-        view_menu.addAction(manage_sessions)
-
-        view_menu.addSeparator()
-
-        self._profiles_menu = view_menu.addMenu("Профили")
-        self._refresh_profiles_menu()
-
-        edit_profiles = QAction("Редактор профилей…", self)
-        edit_profiles.triggered.connect(self.profile_editor_requested.emit)
-        view_menu.addAction(edit_profiles)
-
-        view_menu.addSeparator()
-
-        edit_iterations = QAction("Лимит итераций агента…", self)
-        edit_iterations.triggered.connect(self.edit_iterations_requested.emit)
-        view_menu.addAction(edit_iterations)
+        tools_menu.addAction(manage_sessions)
 
         # Память агента (рефлексии/решения/настройки).
         memory_action = QAction("Память агента…", self)
@@ -226,7 +228,7 @@ class AppMenuBar(QMenuBar):
             "Можно просмотреть, удалить или экспортировать."
         )
         memory_action.triggered.connect(self.memory_requested.emit)
-        view_menu.addAction(memory_action)
+        tools_menu.addAction(memory_action)
 
         # Разрешения.
         permissions_action = QAction("Разрешения…", self)
@@ -235,48 +237,34 @@ class AppMenuBar(QMenuBar):
             "(audit), пошаговое объяснение «почему заблокировано»."
         )
         permissions_action.triggered.connect(self.permissions_requested.emit)
-        view_menu.addAction(permissions_action)
+        tools_menu.addAction(permissions_action)
 
-        view_menu.addSeparator()
+        # --- Настройки ---
+        agent_settings = QAction("Настройки &агента…", self)
+        agent_settings.setShortcut(QKeySequence("Ctrl+,"))
+        agent_settings.setToolTip("Температура, лимиты, инструменты, RAG, безопасность")
+        agent_settings.triggered.connect(self.agent_settings_requested.emit)
+        settings_menu.addAction(agent_settings)
 
-        # Элементы статус-бара
-        self.status_menu = view_menu.addMenu("Элементы статус-бара")
+        theme = QAction("Переключить тему (тёмная / светлая)", self)
+        theme.setShortcut(QKeySequence("Ctrl+T"))
+        theme.triggered.connect(self.theme_toggle_requested.emit)
+        settings_menu.addAction(theme)
 
-        groups = {
-            "Основное": ["activity", "backend", "pipeline", "freedom"],
-            "Модели и производительность": ["perf", "coder", "rag", "tools", "budget"],
-            "Сеть и среда": ["net", "git_branch", "mcp", "memory", "inbox", "events"],
-        }
-        labels = {
-            "activity": "Активность",
-            "backend": "Бэкенд LLM",
-            "pipeline": "Пайплайн",
-            "freedom": "Уровень свободы",
-            "perf": "Скорость (tok/s)",
-            "coder": "Coder-модель",
-            "rag": "RAG-индекс",
-            "tools": "Инструменты",
-            "budget": "Бюджет",
-            "net": "Сеть (браузер/поиск)",
-            "git_branch": "Git-ветка",
-            "mcp": "MCP-серверы",
-            "memory": "Память",
-            "inbox": "Очередь запросов",
-            "events": "Лента событий",
-        }
+        edit_prompts = QAction("Редактор промптов и ролей…", self)
+        edit_prompts.triggered.connect(self.edit_prompts_requested.emit)
+        settings_menu.addAction(edit_prompts)
 
-        self._status_actions = {}
-        for g_name, keys in groups.items():
-            self.status_menu.addSection(g_name)
-            for k in keys:
-                act = QAction(labels.get(k, k), self)
-                act.setCheckable(True)
-                act.setChecked(k not in self._config.hidden_status_pills)
-                act.triggered.connect(
-                    lambda checked, pid=k: self.toggle_status_pill_requested.emit(pid, checked)
-                )
-                self.status_menu.addAction(act)
-                self._status_actions[k] = act
+        self._profiles_menu = settings_menu.addMenu("Профили")
+        self._refresh_profiles_menu()
+
+        edit_profiles = QAction("Редактор профилей…", self)
+        edit_profiles.triggered.connect(self.profile_editor_requested.emit)
+        settings_menu.addAction(edit_profiles)
+
+        edit_iterations = QAction("Лимит итераций агента…", self)
+        edit_iterations.triggered.connect(self.edit_iterations_requested.emit)
+        settings_menu.addAction(edit_iterations)
 
     def update_status_pills_menu(self, hidden_pills: list[str]) -> None:
         """Синхронизирует галочки в меню с реальным состоянием."""
@@ -294,15 +282,16 @@ class AppMenuBar(QMenuBar):
         wizard.triggered.connect(self.run_wizard_requested.emit)
         help_menu.addAction(wizard)
 
+        hotkeys = QAction("Горячие клавиши", self)
+        hotkeys.setToolTip("Список сочетаний клавиш, доступных в приложении")
+        hotkeys.triggered.connect(self.hotkeys_requested.emit)
+        help_menu.addAction(hotkeys)
+
         help_menu.addSeparator()
 
         about = QAction("&О программе", self)
         about.triggered.connect(self.about_requested.emit)
         help_menu.addAction(about)
-
-    # ------------------------------------------------------------------
-    # Синхронизация с конфигом (после перезагрузки в MainWindow)
-    # ------------------------------------------------------------------
 
     def set_config(self, config: AppConfig) -> None:
         self._config = config

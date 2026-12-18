@@ -520,6 +520,7 @@ class MainWindow(QMainWindow):
 
         # Палитра команд.
         self.menu_bar.command_palette_requested.connect(self._open_command_palette)
+        self.menu_bar.agent_settings_requested.connect(self._toggle_side_panel)
         self.menu_bar.permissions_requested.connect(self._open_permissions)
 
         # Профили использования.
@@ -528,6 +529,7 @@ class MainWindow(QMainWindow):
 
         # Help
         self.menu_bar.run_wizard_requested.connect(self._run_wizard)
+        self.menu_bar.hotkeys_requested.connect(self._show_hotkeys)
         self.menu_bar.about_requested.connect(self._show_about)
 
     def _open_benchmark(self) -> None:
@@ -691,9 +693,17 @@ class MainWindow(QMainWindow):
                     callback=self._toggle_theme,
                 ),
                 PaletteCommand(
+                    id="view.command_palette",
+                    label="Палитра команд…",
+                    shortcut="Ctrl+Shift+P",
+                    group="View",
+                    callback=self._open_command_palette,
+                ),
+                PaletteCommand(
                     id="view.agent_settings",
                     label="Настройки агента…",
-                    hint="Temperature, max tokens, инструменты, RAG",
+                    hint="Температура, лимиты, инструменты, RAG",
+                    shortcut="Ctrl+,",
                     group="View",
                     callback=self._toggle_side_panel,
                 ),
@@ -821,6 +831,12 @@ class MainWindow(QMainWindow):
                     callback=self._run_wizard,
                 ),
                 PaletteCommand(
+                    id="help.hotkeys",
+                    label="Горячие клавиши",
+                    group="Помощь",
+                    callback=self._show_hotkeys,
+                ),
+                PaletteCommand(
                     id="help.about",
                     label="О программе",
                     group="Помощь",
@@ -841,6 +857,14 @@ class MainWindow(QMainWindow):
         if self._palette_dialog is None:
             self._palette_dialog = CommandPalette(self._palette_registry, self)
         self._palette_dialog.open_fresh()
+
+    @Slot()
+    def _show_hotkeys(self) -> None:
+        """13.7: список горячих клавиш из того же реестра, что и палитра."""
+        from ui.dialogs.hotkeys_dialog import HotkeysDialog
+
+        dlg = HotkeysDialog(self._palette_registry, self)
+        dlg.exec()
 
     def _exit_from_palette(self) -> None:
         """Хелпер для палитры: закрывает окно (без возврата bool).
