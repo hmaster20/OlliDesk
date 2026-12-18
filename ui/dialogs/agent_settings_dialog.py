@@ -12,6 +12,8 @@ max iterations, чекбоксы инструментов и RAG. Теперь �
 
 from __future__ import annotations
 
+from typing import TYPE_CHECKING
+
 from PySide6.QtCore import Qt, Signal, Slot
 from PySide6.QtWidgets import (
     QCheckBox,
@@ -28,6 +30,9 @@ from PySide6.QtWidgets import (
     QVBoxLayout,
     QWidget,
 )
+
+if TYPE_CHECKING:
+    from core.config import SLMModelInfo
 
 
 class AgentSettingsDialog(QDialog):
@@ -50,6 +55,11 @@ class AgentSettingsDialog(QDialog):
         roles: list[tuple[str, str]] | None = None,
         current_role: str = "default",
         role_hint: str = "",
+        chat_models: list[SLMModelInfo] | None = None,
+        dual_model: bool = False,
+        planner_model_id: str = "",
+        analyst_model_id: str = "",
+        selected_model: str = "",
         parent: QWidget | None = None,
     ) -> None:
         super().__init__(parent)
@@ -68,6 +78,11 @@ class AgentSettingsDialog(QDialog):
             roles=roles or [],
             current_role=current_role,
             role_hint=role_hint,
+            chat_models=chat_models or [],
+            dual_model=dual_model,
+            planner_model_id=planner_model_id,
+            analyst_model_id=analyst_model_id,
+            selected_model=selected_model,
         )
 
     def _build_ui(
@@ -85,6 +100,11 @@ class AgentSettingsDialog(QDialog):
         roles: list[tuple[str, str]] | None = None,
         current_role: str = "default",
         role_hint: str = "",
+        chat_models: list[SLMModelInfo] | None = None,
+        dual_model: bool = False,
+        planner_model_id: str = "",
+        analyst_model_id: str = "",
+        selected_model: str = "",
     ) -> None:
         layout = QVBoxLayout(self)
 
@@ -120,6 +140,49 @@ class AgentSettingsDialog(QDialog):
         gen_form.addRow("Max iterations (агент):", self.iterations_spin)
 
         layout.addWidget(gen_group)
+
+        # --- 13.5: Модели: «Расширенный режим (2 модели)» ---
+        models_group = QGroupBox("Модели: расширенный режим (2 модели)")
+        models_layout = QVBoxLayout(models_group)
+
+        self.dual_model_check = QCheckBox("Включить две модели (planner + analyst)")
+        self.dual_model_check.setChecked(bool(dual_model))
+        self.dual_model_check.setToolTip(
+            "Planner — быстрые шаги (classify/plan/critique). "
+            "Analyst — итоговый синтез. Две модели занимают больше памяти."
+        )
+        models_layout.addWidget(self.dual_model_check)
+
+        hint = QLabel(
+            "Обычный режим — одна модель на все задачи (выбирается в композере). "
+            "Если выбрать одну и ту же модель на обе роли, режим станет одномодельным."
+        )
+        hint.setWordWrap(True)
+        hint.setProperty("class", "muted")
+        models_layout.addWidget(hint)
+
+        self._model_roles_widget = QWidget()
+        roles_form = QFormLayout(self._model_roles_widget)
+        self.planner_model_combo = QComboBox()
+        self.analyst_model_combo = QComboBox()
+        for combo, current_id in (
+            (self.planner_model_combo, planner_model_id),
+            (self.analyst_model_combo, analyst_model_id or selected_model),
+        ):
+            combo.addItem("(автовыбор)", "")
+            for info in chat_models or []:
+                combo.addItem(info.display_name, info.id)
+            idx = combo.findData(current_id)
+            if idx >= 0:
+                combo.setCurrentIndex(idx)
+        self.planner_model_combo.setToolTip("Planner: classify/plan/critique — лучше малая модель.")
+        self.analyst_model_combo.setToolTip("Analyst: синтез и регенерация — лучше сильная модель.")
+        roles_form.addRow("Planner:", self.planner_model_combo)
+        roles_form.addRow("Analyst:", self.analyst_model_combo)
+        models_layout.addWidget(self._model_roles_widget)
+        self.dual_model_check.toggled.connect(self._on_dual_model_toggled)
+        self._on_dual_model_toggled(bool(dual_model))
+        layout.addWidget(models_group)
 
         # --- Роль (12.4: перенесена из верхней панели) ---
         if roles:
@@ -328,7 +391,7 @@ class AgentSettingsDialog(QDialog):
         layout.addWidget(buttons)
 
     def _collect(self) -> dict:
-        return {
+        result: dict = {
             "temperature": self.temp_slider.value() / 100,
             "max_tokens": self.tokens_spin.value(),
             "context_window": self.context_spin.value(),
@@ -345,6 +408,21 @@ class AgentSettingsDialog(QDialog):
             if getattr(self, "role_combo", None) is not None
             else None,
         }
+        # 13.5: одинаковые модели на обе роли = явный одномодельный режим.
+        dual = bool(self.dual_model_check.isChecked())
+        planner = str(self.planner_model_combo.currentData() or "")
+        analyst = str(self.analyst_model_combo.currentData() or "")
+        if dual and planner and analyst and planner == analyst:
+            dual = False
+        result.update(
+            {
+                "dual_model": dual,
+                "planner_model_id": planner,
+                "analyst_model_id": analyst,
+                "selected_model": analyst or planner,
+            }
+        )
+        return result
 
     def _on_apply(self) -> None:
         self.settings_applied.emit(self._collect())
@@ -352,6 +430,13 @@ class AgentSettingsDialog(QDialog):
     def _on_accept(self) -> None:
         self._on_apply()
         self.accept()
+
+    @Slot(bool)
+    def _on_dual_model_toggled(self, checked: bool) -> None:
+        """13.5: роли planner/analyst видны только в расширенном режиме."""
+        widget = getattr(self, "_model_roles_widget", None)
+        if widget is not None:
+            widget.setVisible(bool(checked))
 
     @Slot(int)
     def _on_browser_mode_changed(self, _index: int) -> None:

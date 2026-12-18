@@ -93,7 +93,9 @@ class SessionsSidebar(QWidget):
         header.addStretch()
 
         self.new_chat_btn = QPushButton("＋")
-        self.new_chat_btn.setToolTip("Новый чат")
+        self.new_chat_btn.setToolTip(
+            "Новый чат — полный сброс: закрыть открытый каталог и начать чистую сессию"
+        )
         self.new_chat_btn.setFixedWidth(28)
         self.new_chat_btn.clicked.connect(self.new_chat_requested.emit)
         header.addWidget(self.new_chat_btn)

@@ -670,10 +670,11 @@ class SLMConfig(BaseModel):
     )
 
     # Dual Model: две модели (planner GPU + analyst CPU) или одна на все роли.
+    # 13.5: по умолчанию ОДНА модель — расширенный режим включается явно в ⚙.
     # True  — раздельные веса: быстрый planner на GPU + сильный analyst на CPU.
     # False — один набор весов на planner+analyst+AgentLoop (ModelPool кэширует по файлу).
     # На выбор движка (Orchestrator / AgentLoop) НЕ влияет.
-    dual_model: bool = True
+    dual_model: bool = False
 
     @model_validator(mode="after")
     def _sync_builtin_models(self) -> "SLMConfig":

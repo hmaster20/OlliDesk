@@ -132,7 +132,8 @@ class TestChatPanelModes:
         assert panel.rag_toggle.isHidden()
         assert panel.clean_toggle.isHidden()
         if panel._pipeline_selectors is not None:
-            assert panel._pipeline_selectors.isHidden() is False
+            # 13.5: P/A-селекторы теперь только в ⚙, в чате — один селектор.
+            assert panel._pipeline_selectors.isHidden()
 
     def test_chat_disables_dual_and_agent_restores(self, panel) -> None:
         if panel._pipeline_selectors is None:

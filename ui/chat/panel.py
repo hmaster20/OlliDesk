@@ -100,6 +100,7 @@ from ui.mode_presets import (
 )
 from ui.theme import SPACE, get_colors
 from ui.widgets.auto_scroll import AutoScrollArea
+from ui.widgets.chat_model_selector import OLLAMA_KIND, SLM_KIND, ChatModelSelector
 from ui.widgets.collapsed_placeholder import CollapsedPlaceholder
 from ui.widgets.command_completer import CommandCompleter
 from ui.widgets.live_events import LiveEventsPanel, QtEventBus
@@ -1042,6 +1043,11 @@ class ChatPanel(QWidget, BackendsMixin, ResearchMixin, OllamaModelsMixin):
         self.model_fact_pill.setToolTip("Фактическая модель, которая обслужит следующий запрос")
         self.backend_status_changed.connect(self._update_model_fact_pill)
 
+        # 13.5: единый селектор модели чата. Локальные и Ollama-модели в одном
+        # списке; выбор меняет конфиг, но НЕ поднимает модель (12.2).
+        self.chat_model_selector = ChatModelSelector(self)
+        self.chat_model_selector.chat_model_selected.connect(self._on_chat_model_selected)
+
         # [12.2] Явная загрузка локальной модели: в ленивом режиме модель
         # не поднимается при старте, только по этой кнопке или первому запросу.
         self.load_model_btn = QPushButton("⚡ Загрузить модель")
@@ -1082,6 +1088,8 @@ class ChatPanel(QWidget, BackendsMixin, ResearchMixin, OllamaModelsMixin):
                     exc_info=True,
                 )
             top_bar.addWidget(self._pipeline_selectors, stretch=1)
+            # 13.5: P/A-панель переехала в ⚙ → «Расширенный режим (2 модели)».
+            self._pipeline_selectors.setVisible(False)
 
         self.model_combo.currentIndexChanged.connect(self._on_model_changed)
 
@@ -1172,6 +1180,7 @@ class ChatPanel(QWidget, BackendsMixin, ResearchMixin, OllamaModelsMixin):
         composer_bar.addWidget(self.mode_combo)
         # 13.2: ⚙ рядом с режимом — настройки визуально принадлежат ему.
         composer_bar.addWidget(self.gear_btn)
+        composer_bar.addWidget(self.chat_model_selector)
         for toggle in self._chat_toggles:
             composer_bar.addWidget(toggle)
         composer_bar.addStretch()
@@ -1427,7 +1436,9 @@ class ChatPanel(QWidget, BackendsMixin, ResearchMixin, OllamaModelsMixin):
                 if self._agent_dual_model is None:
                     self._agent_dual_model = bool(self._pipeline_selectors._config.slm.dual_model)
                 self._pipeline_selectors.set_dual_model(False)
-            self._pipeline_selectors.setVisible(preset.show_pipeline_selectors)
+            # 13.5: P/A-селекторы доступны только в ⚙, в верхней панели
+            # остаётся один селектор «Модель чата».
+            self._pipeline_selectors.setVisible(False)
         # 12.4: профили и роль убраны из верхней панели (роль — в ⚙).
         if self._profiles_selector is not None:
             self._profiles_selector.setVisible(False)
@@ -1483,13 +1494,23 @@ class ChatPanel(QWidget, BackendsMixin, ResearchMixin, OllamaModelsMixin):
         self.settings_changed.emit(self._settings_payload())
 
     def _settings_payload(self) -> dict:
-        """Собирает актуальный payload для ``settings_changed`` (0.1.4)."""
+        """Собирает актуальный payload для ``settings_changed`` (0.1.4).
+
+        13.5: добавляем выбранную SLM и приоритет бэкендов, чтобы MainWindow
+        сохранил именно тот выбор, который сделан в едином селекторе.
+        """
         payload: dict = {"mode": mode_from_index(self.mode_combo.currentIndex())}
 
-        # Отдаем модель активного бэкенда (Ollama или SLM)
+        # 0.1.4: `last_model` относится к Ollama; смена SLM не перетирает его.
         backend = self._router.active_backend
-        if backend in (BackendType.OLLAMA, BackendType.LOCAL_SLM):
+        if backend == BackendType.OLLAMA:
             payload["model"] = self.active_model_name()
+        try:
+            cfg = load_config()
+            payload["slm_model"] = cfg.slm.selected_model
+            payload["backend_priority"] = list(cfg.backends.priority)
+        except Exception:
+            logger.debug("Не удалось добавить выбор моделей в payload", exc_info=True)
         return payload
 
     def get_settings(self) -> dict:
@@ -1553,10 +1574,8 @@ class ChatPanel(QWidget, BackendsMixin, ResearchMixin, OllamaModelsMixin):
                     exc_info=True,
                 )
         self._collapsed_placeholders.clear()
-
         # Удаляем всё, что осталось в layout (включая placeholder'ы,
-        # которые не попали в self._collapsed_placeholders, — например,
-        # placeholder'ы из предыдущего прогона, если clear вызван повторно).
+        # которые не попали в self._collapsed_placeholders).
         while self.scroll_layout.count() > 1:
             item = self.scroll_layout.takeAt(0)
             if item is None:
@@ -1585,10 +1604,21 @@ class ChatPanel(QWidget, BackendsMixin, ResearchMixin, OllamaModelsMixin):
             self._command_popup_active = False
         self._last_assistant_widget = None
         self._last_run_params = None
-        # Сбрасываем ссылку на inbox-запись.
+        # Отложенный запрос ленивой загрузки и фокус intent-router не должны
+        # «воскресать» в новой сессии после догрузки модели / следующего ввода.
+        self._pending_send_text = None
+        self._intent_focus = ""
+        # Незавершённый inbox-запрос закрываем как отменённый: иначе он
+        # останется «running» и при следующем старте восстановится в pending.
+        if self._current_inbox_id and self._inbox is not None:
+            with contextlib.suppress(Exception):
+                self._inbox.fail(self._current_inbox_id, "chat_cleared")
+            self._sync_inbox_indicator()
         self._current_inbox_id = None
         if hasattr(self, "continue_btn"):
             self.continue_btn.setVisible(False)
+        if hasattr(self, "continue_unlimited_btn"):
+            self.continue_unlimited_btn.setVisible(False)
         self.status_label.setText("Чат очищен")
 
     def _create_session(self):
@@ -4235,6 +4265,79 @@ class ChatPanel(QWidget, BackendsMixin, ResearchMixin, OllamaModelsMixin):
         except Exception:
             logger.debug("MCP для permissions не зарегистрирован", exc_info=True)
         return registry
+
+    def _refresh_chat_model_selector(self, *_args) -> None:
+        """13.5: наполняет единый селектор моделей из конфига и реестра.
+
+        Выбор пользователя сохраняется: `preferred_kind` берётся из текущего
+        элемента. Метод не загружает модели — только обновляет список.
+        """
+        selector = getattr(self, "chat_model_selector", None)
+        if selector is None:
+            return
+        try:
+            cfg = load_config()
+            slm_models = cfg.slm.get_chat_models()
+            ollama_names = (
+                sorted(self.registry.get_all_models())
+                if self.registry is not None and "ollama" in cfg.backends.enabled
+                else []
+            )
+            current_kind = selector.current_selection()[0]
+            priority_kind = (
+                OLLAMA_KIND
+                if cfg.backends.priority and cfg.backends.priority[0] == "ollama"
+                else SLM_KIND
+            )
+            preferred = current_kind or priority_kind
+            selector.set_models(
+                slm_models=slm_models,
+                ollama_models=ollama_names,
+                selected_slm=cfg.slm.selected_model,
+                selected_ollama=str(self.model_combo.currentData() or ""),
+                preferred_kind=preferred,
+                installed={
+                    m.id for m in slm_models if bool(getattr(m, "size_ok", False))
+                },
+            )
+        except Exception:
+            logger.debug("Не удалось обновить селектор модели чата", exc_info=True)
+
+    @Slot(str, str)
+    def _on_chat_model_selected(self, kind: str, model_id: str) -> None:
+        """13.5: применяет выбор в едином селекторе без загрузки модели.
+
+        SLM — пишем `slm.selected_model`, Ollama — синхронизируем скрытый комбо
+        миксина. В обоих случаях выбранный бэкенд становится первым в приоритете,
+        иначе селектор показывал бы одну модель, а запрос уходил в другую.
+        """
+        if not model_id:
+            return
+        try:
+            from core.config import save_config
+
+            if kind == OLLAMA_KIND:
+                self.set_model(model_id)
+                backend_name = "ollama"
+            elif kind == SLM_KIND:
+                backend_name = "local_slm"
+            else:
+                return
+
+            cfg = load_config()
+            if kind == SLM_KIND:
+                cfg.slm.selected_model = model_id
+            cfg.backends.priority = [backend_name] + [
+                name for name in cfg.backends.priority if name != backend_name
+            ]
+            save_config(cfg)
+            # Меняем только приоритет; веса не поднимаем (12.2).
+            self._router.set_priority(list(cfg.backends.priority))
+            self._update_model_fact_pill()
+            self._emit_settings_changed()
+            self._update_model_selector_visibility()
+        except Exception:
+            logger.exception("Не удалось применить выбор модели чата")
 
     def _role_for_mode(self, mode: AgentMode) -> Role:
         """Какая роль пула обслуживает режим."""

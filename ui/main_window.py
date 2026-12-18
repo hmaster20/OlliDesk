@@ -440,6 +440,12 @@ class MainWindow(QMainWindow):
         if "model" in settings:
             self.config.last_model = settings["model"]
         self.config.last_mode = settings.get("mode", "chat")
+        # 13.5: единый селектор меняет модель/приоритет в ChatPanel; переносим
+        # выбор в рабочий конфиг окна, иначе последующий save перезапишет его.
+        if "slm_model" in settings:
+            self.config.slm.selected_model = str(settings["slm_model"])
+        if "backend_priority" in settings:
+            self.config.backends.priority = list(settings["backend_priority"])
         from core.config import save_config
 
         logger.info(f"⚙️ settings_changed: {settings}")
@@ -783,8 +789,8 @@ class MainWindow(QMainWindow):
             [
                 PaletteCommand(
                     id="chat.new",
-                    label="Новый чат (очистить)",
-                    hint="Очищает текущую сессию",
+                    label="Новый чат (полный сброс)",
+                    hint="Закрывает каталог и создаёт чистую сессию",
                     group="Чат",
                     callback=self._new_chat_from_palette,
                 ),
@@ -878,14 +884,8 @@ class MainWindow(QMainWindow):
             logger.exception("Не удалось применить профиль из палитры")
 
     def _new_chat_from_palette(self) -> None:
-        """Хелпер для палитры: очищает текущую сессию чата."""
-        if not self.chat_panel:
-            return
-        try:
-            self.chat_panel._clear_chat(keep_session=False)
-            self.chat_panel.set_session_id("")
-        except Exception:
-            logger.exception("Не удалось очистить чат из палитры")
+        """Хелпер для палитры: полный сброс, как кнопка «Новый чат»."""
+        self._new_chat()
 
     def _expand_all_messages_from_palette(self) -> None:
         """Хелпер для палитры: разворачивает все placeholder'ы длинного чата."""
@@ -1387,6 +1387,11 @@ class MainWindow(QMainWindow):
             ],
             current_role=getattr(self.chat_panel, "current_role_id", "default"),
             role_hint=self._role_hint_for_catalog(),
+            chat_models=list(self.config.slm.get_chat_models()),
+            dual_model=bool(self.config.slm.dual_model),
+            planner_model_id=str(self.config.slm.planner_model_id),
+            analyst_model_id=str(self.config.slm.analyst_model_id),
+            selected_model=str(self.config.slm.selected_model),
             parent=self,
         )
         dialog.settings_applied.connect(self._on_agent_settings_applied)
@@ -1429,6 +1434,20 @@ class MainWindow(QMainWindow):
 
         self.config.agent_max_iterations = int(settings["max_iterations"])
         self.config.chat_max_iterations = max(1, min(int(settings["max_iterations"]), 15))
+
+        # 13.5: расширенный режим (2 модели) — из ⚙. Смена конфигурации
+        # только сбрасывает пайплайн; модель поднимется по первому запросу.
+        if "dual_model" in settings:
+            self.config.slm.dual_model = bool(settings["dual_model"])
+            self.config.slm.planner_model_id = str(settings.get("planner_model_id") or "")
+            self.config.slm.analyst_model_id = str(settings.get("analyst_model_id") or "")
+            selected_model = str(settings.get("selected_model") or "")
+            if selected_model:
+                self.config.slm.selected_model = selected_model
+            self.chat_panel.refresh_pipeline_selectors()
+            self.chat_panel.reset_pipeline()
+            self.chat_panel._refresh_chat_model_selector()
+
         self.chat_panel.set_show_reasoning(bool(settings["show_reasoning"]))
         role_id = settings.get("role")
         if role_id:
@@ -2021,28 +2040,87 @@ class MainWindow(QMainWindow):
             self.sessions_sidebar.refresh()
         self._switch_to_chat()
 
-    def _new_chat(self) -> None:
-        """Начинает новый чат, не трогая открытый каталог (12.4)."""
+    def _stop_and_detach_chat_workers(self) -> None:
+        """Останавливает генерацию и отсоединяет сигналы воркеров чата.
+
+        Без disconnect() уже поставленные в очередь GUI-события от отменённого
+        AgentChatThread (chunk_received/finish_received) и от RagSearchThread
+        (finished → _do_chat) доставились бы ПОСЛЕ очистки и «оживили» старый
+        запрос в новой чистой сессии. Отсоединение инвалидирует отложенные
+        queued-вызовы этих сигналов.
+        """
+        from PySide6.QtCore import SignalInstance
+
+        panel = self.chat_panel
+        if panel is None:
+            return
+        if getattr(panel, "_generating", False):
+            panel._stop_generation()  # noqa: SLF001
+        # Отложенный запрос ленивой загрузки не должен «воскреснуть»
+        # после того, как модель догрузится.
+        panel._pending_send_text = None  # noqa: SLF001
+        for attr in ("_agent_thread", "_rag_thread", "_web_thread"):
+            thread = getattr(panel, attr, None)
+            if thread is None:
+                continue
+            for name in dir(thread):
+                try:
+                    signal = getattr(thread, name)
+                except Exception:
+                    continue
+                if isinstance(signal, SignalInstance):
+                    with contextlib.suppress(RuntimeError, TypeError):
+                        signal.disconnect()
+
+    def _reset_chat_session(self) -> None:
+        """Создаёт чистую сессию чата, не трогая состояние каталога.
+
+        Лента, вложения, гипотезы, привязка к сессии и логической группе
+        сбрасываются. Новая сессия будет создана при первом сообщении
+        (`ChatPanel._create_session`) — уже без project_id, если каталог закрыт.
+        Состояние каталога (project_root/project_open/пайплайн) обязан
+        синхронизировать вызывающий: `_close_project` или `_do_open_project`.
+        """
         if self.chat_panel is None:
             return
         self.chat_panel._clear_chat(keep_session=False)  # noqa: SLF001
-        self.chat_panel.set_project_root(str(self.project_path) if self.project_path else "")
-        self.chat_panel.set_project_open(self.project_path is not None)
+        self.chat_panel.set_session_id("")
+        self.chat_panel.set_pending_project_id(None)
         if hasattr(self, "sessions_sidebar"):
             self.sessions_sidebar.set_active(None)
+
+    def _new_chat(self) -> None:
+        """Новый чат = полный сброс.
+
+        Отключает открытый каталог (дерево, индексацию, VectorStore,
+        git-контекст, пайплайн), останавливает генерацию, очищает ленту,
+        вложения и гипотезы, создаёт чистую глобальную сессию.
+        """
+        if self.chat_panel is None:
+            return
+        self._stop_and_detach_chat_workers()
+        if self.project_path is not None:
+            # Полный сброс каталога: индексация, дерево, RAG, пайплайн, git,
+            # а также chat_panel.set_project_root("") / set_project_open(False).
+            self._close_project()
+        else:
+            self.chat_panel.set_project_root("")
+            self.chat_panel.set_project_open(False)
+        self._reset_chat_session()
         self._switch_to_chat()
-        self.status_bar.showMessage("Новый чат", 2000)
+        self.status_bar.showMessage("Новый чат: каталог отключён, сессия чистая", 3000)
 
     @Slot(str)
     def _new_chat_in_project(self, project_id: str) -> None:
         """Новый чат внутри логической группы (12.4).
 
-        Если у группы есть каталог — переключает его; группа без каталога
-        закрывает текущий каталог. Сессия создаётся при первом сообщении
-        и привязывается к группе через `set_pending_project_id`.
+        В отличие от «Нового чата» (полный сброс), каталог группы остаётся
+        открытым: если у группы есть путь — он открывается; группа без
+        каталога закрывает текущий каталог. Сессия создаётся при первом
+        сообщении и привязывается к группе через `set_pending_project_id`.
         """
         project = self.session_store.get_project(project_id)
-        if project is None:
+        if project is None or self.chat_panel is None:
             return
         target = str(project.get("path") or "").strip()
         if target:
@@ -2060,9 +2138,10 @@ class MainWindow(QMainWindow):
                     self._close_project()
         elif self.project_path is not None:
             self._close_project()
-        self._new_chat()
-        if self.chat_panel is not None:
-            self.chat_panel.set_pending_project_id(project_id)
+        self._stop_and_detach_chat_workers()
+        self._reset_chat_session()
+        self.chat_panel.set_pending_project_id(project_id)
+        self._switch_to_chat()
         self.status_bar.showMessage("Новый чат в группе", 2000)
 
     @Slot(str)

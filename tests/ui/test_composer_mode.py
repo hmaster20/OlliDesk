@@ -48,6 +48,8 @@ class TestComposerMode:
         assert calls == []
         assert panel._model_pool is None
         assert panel._slm_client is None
+        # 13.5: единый селектор модели остаётся в композере в обоих режимах.
+        assert panel.chat_model_selector.isHidden() is False
 
     def test_chat_toggles_visible_only_in_chat(self, panel) -> None:
         panel.set_mode_by_name("chat")

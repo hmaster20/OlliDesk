@@ -22,7 +22,7 @@ def _cfg(
     """Минимальная заглушка AppConfig для гейтинга."""
     return SimpleNamespace(
         slm=SimpleNamespace(auto_load=auto_load, enabled=slm_enabled),
-        backends=SimpleNamespace(enabled=list(backends)),
+        backends=SimpleNamespace(enabled=list(backends), priority=list(backends)),
     )
 
 
@@ -48,6 +48,33 @@ def _fake_panel() -> SimpleNamespace:
 
 
 class TestDetectBackends:
+    def test_chat_model_selection_does_not_load_slm(self) -> None:
+        """13.5: выбор модели в едином селекторе не поднимает веса."""
+        from ui.chat.panel import ChatPanel
+
+        panel = _fake_panel()
+        panel.model_combo = MagicMock()
+        panel.model_combo.currentData.return_value = None
+        panel._detect_and_load_slm = MagicMock()
+        panel.load_slm_now = MagicMock()
+        panel._emit_settings_changed = MagicMock()
+        panel._update_model_selector_visibility = MagicMock()
+        panel._update_model_fact_pill = MagicMock()
+        cfg = _cfg(False)
+        cfg.slm.selected_model = "slm-a"
+
+        with (
+            patch("ui.chat.panel.load_config", return_value=cfg),
+            patch("core.config.save_config"),
+        ):
+            ChatPanel._on_chat_model_selected(panel, "slm", "slm-b")
+
+        assert cfg.slm.selected_model == "slm-b"
+        assert cfg.backends.priority[0] == "local_slm"
+        panel._router.set_priority.assert_called_once()
+        panel._detect_and_load_slm.assert_not_called()
+        panel.load_slm_now.assert_not_called()
+
     def test_startup_does_not_load_when_auto_load_off(self) -> None:
         """Таймер старта (`_detect_backends`) не поднимает модель."""
         from ui.chat.panel import ChatPanel

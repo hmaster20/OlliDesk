@@ -29,6 +29,7 @@ if TYPE_CHECKING:
 
     from agents.model_router import ModelRouter
     from core.model_registry import ModelRegistry
+    from ui.widgets.chat_model_selector import ChatModelSelector
 
 
 class OllamaModelsMixin:
@@ -45,6 +46,7 @@ class OllamaModelsMixin:
         registry: ModelRegistry | None
         _suppress_model_save: bool
         _router: ModelRouter
+        chat_model_selector: ChatModelSelector
 
         # Методы универсального слоя ChatPanel, используемые миксином.
         def _current_mode(self) -> AgentMode: ...
@@ -56,6 +58,9 @@ class OllamaModelsMixin:
     def set_registry(self, registry):
         self.registry = registry
         self._update_model_list()
+        refresh = getattr(self, "_refresh_chat_model_selector", None)
+        if refresh is not None:
+            refresh()
 
     def update_models(self, models: list[str]) -> None:
         self._update_model_list()
@@ -107,12 +112,15 @@ class OllamaModelsMixin:
         self._update_model_status(self.model_combo.currentData())
 
     def _update_model_selector_visibility(self) -> None:
-        """Скрывает выбор Ollama-модели, если Ollama не активна в конфиге.
+        """13.5: единый селектор вместо Ollama-комбо в композере.
 
-        Когда Ollama выключена (не в `cfg.backends.enabled`), combo моделей,
-        кнопка «🔄» (проверка tools) и иконка статуса бесполезны.
-        Безопасно вызывается в любой момент: если UI ещё не создан
-        (`model_combo` отсутствует), тихо выходит.
+        Старый `model_combo` остаётся рабочим источником имени модели для
+        `get_current_model()`/проверки tools, но больше не показывается —
+        его заменяет `ChatModelSelector`. Кнопка «🔄» и иконка статуса
+        остаются видимыми, только если Ollama включена в конфиге.
+
+        Безопасно вызывается в любой момент: если UI ещё не создан,
+        тихо выходит.
         """
         if not hasattr(self, "model_combo"):
             return
@@ -123,14 +131,16 @@ class OllamaModelsMixin:
             ollama_enabled = "ollama" in cfg.backends.enabled
         except Exception:
             ollama_enabled = False
-        for widget in (
-            getattr(self, "model_label", None),
-            self.model_combo,
-            self.refresh_models_btn,
-            self.model_status_label,
-        ):
+        # Выбор модели — только через единый селектор.
+        for widget in (getattr(self, "model_label", None), self.model_combo):
             if widget is not None:
-                widget.setVisible(ollama_enabled)
+                widget.setVisible(False)
+        for widget in (self.refresh_models_btn, self.model_status_label):
+            if widget is not None:
+                widget.setVisible(bool(ollama_enabled))
+        refresh = getattr(self, "_refresh_chat_model_selector", None)
+        if refresh is not None:
+            refresh()
 
     # ------------------------------------------------------------------
     # Статус и тултипы
