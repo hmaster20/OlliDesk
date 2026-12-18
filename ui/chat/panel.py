@@ -53,6 +53,7 @@ from agents.tool_registry import ToolRegistry
 from core.chat_commands import (
     COMMAND_TAGS,
     DEFAULT_PLACEHOLDER,
+    PATH_HINT,
     detect_active_command,
     find_first_word,
     get_command,
@@ -104,6 +105,7 @@ from ui.widgets.chat_model_selector import OLLAMA_KIND, SLM_KIND, ChatModelSelec
 from ui.widgets.collapsed_placeholder import CollapsedPlaceholder
 from ui.widgets.command_completer import CommandCompleter
 from ui.widgets.live_events import LiveEventsPanel, QtEventBus
+from ui.widgets.path_completer import PathPopup
 from ui.widgets.pipeline_selectors import PipelineSelectors
 from ui.widgets.profiles_selector import ProfilesSelector
 
@@ -341,6 +343,7 @@ class ChatPanel(QWidget, BackendsMixin, ResearchMixin, OllamaModelsMixin):
         self._activity_state: str = "idle"
         self._command_completer: CommandCompleter | None = None
         self._command_popup_active: bool = False
+        self._path_popup: PathPopup | None = None
         self._collapsed_placeholders: list[CollapsedPlaceholder] = []
         self._suppress_collapse: bool = False
 
@@ -748,6 +751,76 @@ class ChatPanel(QWidget, BackendsMixin, ResearchMixin, OllamaModelsMixin):
             "В контекст попадёт только начало и конец, остальное — "
             "через инструмент read_attached_file.",
         )
+
+    @staticmethod
+    def _format_command_path(path: str) -> str:
+        """13.6: кавычки вокруг пути с пробелами (читает `_extract_path_command`)."""
+        text = str(path).strip()
+        return f'"{text}"' if any(ch.isspace() for ch in text) else text
+
+    @Slot()
+    def _on_browse_clicked(self) -> None:
+        """13.6: выбрать папку и подставить `@dir "…" ` в композер."""
+        from PySide6.QtWidgets import QFileDialog
+
+        directory = QFileDialog.getExistingDirectory(self, "Выбрать каталог для @dir")
+        if directory:
+            self._insert_path_command("dir", directory)
+
+    def _insert_path_command(self, kind: str, path: str) -> None:
+        """Подставляет команду с путём; уже набранный текст остаётся вопросом."""
+        command = f"@{kind} {self._format_command_path(path)} "
+        current = self.input_edit.toPlainText().strip()
+        new_text = f"{command}{current}" if current else command
+        self.input_edit.blockSignals(True)
+        try:
+            self.input_edit.setPlainText(new_text)
+            cursor = self.input_edit.textCursor()
+            cursor.movePosition(QTextCursor.MoveOperation.End)
+            self.input_edit.setTextCursor(cursor)
+        finally:
+            self.input_edit.blockSignals(False)
+        if self._path_popup is not None:
+            self._path_popup.hide()
+        if self._command_completer is not None:
+            self._command_completer.hide_popup()
+        self._command_popup_active = False
+        self._update_command_placeholder()
+        self.input_edit.setFocus()
+
+    @staticmethod
+    def _detect_path_prefix(text: str, cursor_pos: int) -> tuple[str, str] | None:
+        """13.6: `(kind, путь)` если курсор сразу после `@dir `/`@file `/`@path `."""
+        head = text[:cursor_pos]
+        for cmd in _PATH_COMMANDS:
+            marker = f"{cmd} "
+            if head.startswith(marker):
+                return cmd[1:], head[len(marker) :]
+        return None
+
+    @Slot(str)
+    def _on_path_completed(self, path: str) -> None:
+        """13.6: заменяет набранный сегмент пути выбранной подсказкой."""
+        text = self.input_edit.toPlainText()
+        cursor_pos = self.input_edit.textCursor().position()
+        detected = self._detect_path_prefix(text, cursor_pos)
+        if detected is None:
+            return
+        kind, _raw = detected
+        tail = text[cursor_pos:]
+        new_text = f"@{kind} {self._format_command_path(path)} {tail.lstrip()}"
+        self.input_edit.blockSignals(True)
+        try:
+            self.input_edit.setPlainText(new_text)
+            cursor = self.input_edit.textCursor()
+            cursor.movePosition(QTextCursor.MoveOperation.End)
+            self.input_edit.setTextCursor(cursor)
+        finally:
+            self.input_edit.blockSignals(False)
+        if self._path_popup is not None:
+            self._path_popup.hide()
+        self._update_command_placeholder()
+        self.input_edit.setFocus()
 
     def _handle_path_command(self, kind: str, path_str: str, rest: str) -> None:
         if not path_str:
@@ -1218,6 +1291,10 @@ class ChatPanel(QWidget, BackendsMixin, ResearchMixin, OllamaModelsMixin):
         self._command_completer.setWidget(self.input_edit)
         self._command_completer.command_activated.connect(self._on_command_completed)
 
+        # [13.6] Автодополнение путей после `@dir`/`@file`/`@path`.
+        self._path_popup = PathPopup(self)
+        self._path_popup.path_selected.connect(self._on_path_completed)
+
         # [9.7] Кнопка «📎 Скрепка».
         self.attach_btn = QPushButton("📎")
         self.attach_btn.setToolTip(
@@ -1233,6 +1310,16 @@ class ChatPanel(QWidget, BackendsMixin, ResearchMixin, OllamaModelsMixin):
         self.attach_btn.clicked.connect(self._on_attach_clicked)
         self.attach_btn.setFixedHeight(_COMPOSER_BUTTON_HEIGHT)
         input_layout.addWidget(self.attach_btn, alignment=Qt.AlignmentFlag.AlignBottom)
+
+        # [13.6] «Обзор…» — выбор папки с вставкой `@dir "<path>" `.
+        self.browse_btn = QPushButton("Обзор…")
+        self.browse_btn.setToolTip(
+            "Выбрать папку и вставить @dir с путём (кавычки добавляются для пробелов)"
+        )
+        self.browse_btn.setProperty("class", "flat")
+        self.browse_btn.clicked.connect(self._on_browse_clicked)
+        self.browse_btn.setFixedHeight(_COMPOSER_BUTTON_HEIGHT)
+        input_layout.addWidget(self.browse_btn, alignment=Qt.AlignmentFlag.AlignBottom)
 
         # Кнопка «Продолжить» показывается только при исчерпании лимита
         # итераций (см. _on_iteration_limit_exceeded / _continue_after_limit).
@@ -1294,9 +1381,18 @@ class ChatPanel(QWidget, BackendsMixin, ResearchMixin, OllamaModelsMixin):
         if prefix is not None:
             self._command_completer.show_for_prefix(prefix)
             self._command_popup_active = self._command_completer.is_popup_visible()
+            if self._path_popup is not None:
+                self._path_popup.hide()
         else:
             self._command_completer.hide_popup()
             self._command_popup_active = False
+            path_info = self._detect_path_prefix(text, cursor_pos)
+            if path_info is not None and self._path_popup is not None:
+                kind, raw = path_info
+                rect = self.input_edit.cursorRect()
+                self._path_popup.show_for(raw, kind, self.input_edit.mapToGlobal(rect.bottomLeft()))
+            elif self._path_popup is not None:
+                self._path_popup.hide()
 
         self._update_command_placeholder()
 
@@ -1376,7 +1472,20 @@ class ChatPanel(QWidget, BackendsMixin, ResearchMixin, OllamaModelsMixin):
                     if self._command_completer is not None:
                         self._command_completer.hide_popup()
                     self._command_popup_active = False
+                    if self._path_popup is not None:
+                        self._path_popup.hide()
                     return True
+                # 13.6: навигация по подсказкам путей, пока popup открыт.
+                if self._path_popup is not None and self._path_popup.isVisible():
+                    if event.key() in (Qt.Key.Key_Up, Qt.Key.Key_Down):
+                        delta = -1 if event.key() == Qt.Key.Key_Up else 1
+                        self._path_popup.move_selection(delta)
+                        return True
+                    if event.key() in (Qt.Key.Key_Return, Qt.Key.Key_Enter) and not (
+                        event.modifiers() & Qt.KeyboardModifier.ControlModifier
+                    ):
+                        self._path_popup.accept_current()
+                        return True
                 # 13.1: Ctrl+Enter отправляет только в простое. Во время
                 # генерации он не отменяет прогон — для этого Esc или «■».
                 if (
@@ -1602,6 +1711,8 @@ class ChatPanel(QWidget, BackendsMixin, ResearchMixin, OllamaModelsMixin):
         if self._command_completer is not None:
             self._command_completer.hide_popup()
             self._command_popup_active = False
+        if self._path_popup is not None:
+            self._path_popup.hide()
         self._last_assistant_widget = None
         self._last_run_params = None
         # Отложенный запрос ленивой загрузки и фокус intent-router не должны
@@ -3460,7 +3571,7 @@ class ChatPanel(QWidget, BackendsMixin, ResearchMixin, OllamaModelsMixin):
         """
         if not is_open:
             self.input_edit.setPlaceholderText(
-                "Введите сообщение... (@web — поиск, @file/@dir/@path — прикрепить)"
+                f"Введите сообщение... (@web — поиск, {PATH_HINT})"
             )
             self.status_label.setText("Проект не открыт (RAG недоступен)")
         else:
@@ -3605,6 +3716,8 @@ class ChatPanel(QWidget, BackendsMixin, ResearchMixin, OllamaModelsMixin):
 
     def shutdown(self) -> None:
         """Вызывается MainWindow.closeEvent — освобождает ресурсы."""
+        if self._path_popup is not None:
+            self._path_popup.hide()
         # [2.3] Закрытие окна: отмена без terminate(), чтобы не разрушить
         # asyncio-loop. Если поток не успел — только предупреждение.
         self._stop_agent_thread(timeout_ms=5000, allow_terminate=False)

@@ -47,10 +47,13 @@ ALL_COMMANDS: tuple[ChatCommand, ...] = (
 # Множество тегов — для быстрой проверки.
 COMMAND_TAGS: frozenset[str] = frozenset(c.tag for c in ALL_COMMANDS)
 
+# 13.6: подсказка про пути в композере (одна строка, без прокрутки).
+PATH_HINT = "@dir — сменить каталог; @file — приложить файл"
+
 # Формат подсказки в placeholder по умолчанию.
 DEFAULT_PLACEHOLDER = (
     "Введите сообщение... (CTRL+Enter — отправить, "
-    "@web — поиск, @file — прикрепить файл, @dir — прикрепить папку)"
+    f"@web — поиск, {PATH_HINT})"
 )
 
 # Соответствие tag → ChatCommand (для быстрого доступа).
@@ -118,6 +121,7 @@ __all__ = [
     "COMMAND_TAGS",
     "ChatCommand",
     "DEFAULT_PLACEHOLDER",
+    "PATH_HINT",
     "detect_active_command",
     "find_first_word",
     "get_command",
