@@ -96,7 +96,7 @@ class ResearchMixin:
         buf = panel._current_thought_buffer
         if len(buf) >= 40 and looks_like_ascii_junk(buf):
             panel._current_thought_buffer = ""
-            panel.append_nudge("⚙️ Резервный сбор данных (модель не вызвала инструмент)")
+            panel.append_nudge("Резервный сбор данных (модель не вызвала инструмент)")
 
         QTimer.singleShot(0, self._scroll_to_bottom)
 
@@ -160,24 +160,24 @@ class ResearchMixin:
                 ps = self._model_pool.spec(Role.PLANNER)
                 an = self._model_pool.spec(Role.ANALYST)
                 if ps.model_id == an.model_id:
-                    return f"⚡ 1-model: {ps.model_id} ({ps.device})"
-                return f"⚡ 2-model: {ps.model_id} ({ps.device}) + {an.model_id} ({an.device})"
+                    return f"1-model: {ps.model_id} ({ps.device})"
+                return f"2-model: {ps.model_id} ({ps.device}) + {an.model_id} ({an.device})"
             except Exception:
-                return "⚡ pipeline: загружен"
+                return "pipeline: загружен"
 
         if self._pool_load_thread is not None and self._pool_load_thread.isRunning():
-            return "⏳ 2-model: загрузка planner+analyst…"
+            return "2-model: загрузка planner+analyst…"
 
         if self._pool_load_failed:
-            return "⚠️ 2-model: недоступен (fallback → 1 модель)"
+            return "2-model: недоступен (fallback → 1 модель)"
 
         if self._model_pool is not None:
-            return "⏸ 2-model: модели загружены, ждут проект"
+            return "2-model: модели загружены, ждут проект"
 
         if not self.project_root:
-            return "💤 2-model: не активирован (нет проекта)"
+            return "2-model: не активирован (нет проекта)"
 
-        return "⏸ 2-model: ожидание запуска"
+        return "2-model: ожидание запуска"
 
     def _update_pipeline_status(self) -> None:
         """Обновляет индикатор пайплайна."""
@@ -190,19 +190,19 @@ class ResearchMixin:
 
         if self._pipeline_selectors is not None:
             if self._model_pool is not None and self._orchestrator is not None:
-                icon, color = "⚡", _C.ok
+                icon, color = "ok", _C.ok
                 tooltip = self._pipeline_tooltip()
             elif self._pool_load_thread is not None and self._pool_load_thread.isRunning():
-                icon, color = "⏳", _C.warning
+                icon, color = "загрузка", _C.warning
                 tooltip = "Загрузка planner + analyst…"
             elif self._pool_load_failed:
-                icon, color = "⚠️", _C.danger
+                icon, color = "!", _C.danger
                 tooltip = "Пайплайн недоступен — fallback на одиночную модель"
             elif not self.project_root:
-                icon, color = "💤", _C.muted
+                icon, color = "выкл", _C.muted
                 tooltip = "Откройте проект, чтобы активировать пайплайн"
             else:
-                icon, color = "⏸", _C.muted
+                icon, color = "пауза", _C.muted
                 tooltip = "Ожидание запуска"
             self._pipeline_selectors.set_state(icon, text, tooltip, color)
 
@@ -262,7 +262,7 @@ class ResearchMixin:
             key="pool_load",
             exclusive=True,
         )
-        self.status_label.setText("⏳ Загрузка двух моделей (3B GPU + 7B CPU)…")
+        self.status_label.setText("Загрузка двух моделей (3B GPU + 7B CPU)…")
         self._update_pipeline_status()
 
     def reset_pipeline(self) -> None:
@@ -272,7 +272,7 @@ class ResearchMixin:
         SLMModelsDialog с изменениями. Следующий `_ensure_orchestrator()`
         пересоздаст пайплайн с новыми моделями из конфига.
 
-        Также сбрасывает `_pool_load_failed`, чтобы «⚠️ недоступен» не
+        Также сбрасывает `_pool_load_failed`, чтобы «недоступен» не
         блокировал повторную попытку после исправления конфига
         (например, скачивания недостающей модели).
         """
@@ -349,7 +349,7 @@ class ResearchMixin:
                 f"{', '.join(sorted(r.value for r in pool.loaded_roles()))}, "
                 f"intel_cache={intel_cache_dir}"
             )
-            self.status_label.setText("✅ Пайплайн готов (planner + analyst)")
+            self.status_label.setText("Пайплайн готов (planner + analyst)")
             self._update_pipeline_status()
             self._update_load_button()
             self._update_model_fact_pill()
@@ -384,7 +384,7 @@ class ResearchMixin:
                     loop.close()
             except Exception:
                 logger.debug("aclose пула после ошибки упал", exc_info=True)
-        self.status_label.setText(f"⚠️ Оркестратор недоступен (ReAct продолжит работу): {error_msg[:100]}")
+        self.status_label.setText(f"Оркестратор недоступен (ReAct продолжит работу): {error_msg[:100]}")
         self._update_pipeline_status()
         self._update_load_button()
         self._update_model_fact_pill()
@@ -423,8 +423,8 @@ class ResearchMixin:
                 )
 
             if result.evidence_ids:
-                verify_mark = "✅" if result.verify_ok else "⚠️"
-                critique_mark = "✅" if result.critique_ok else "⚠️"
+                verify_mark = "ok" if result.verify_ok else "!"
+                critique_mark = "ok" if result.critique_ok else "!"
                 unsupported = result.unsupported_claims
                 summary = (
                     f"📚 Источников: {len(result.evidence_ids)} · "
@@ -437,7 +437,7 @@ class ResearchMixin:
 
             if result.coding_flow:
                 tests_ok = result.tests_failed == 0 and result.tests_errors == 0
-                icon = "✅" if tests_ok else "❌"
+                icon = "ok" if tests_ok else "err"
                 summary = f"{icon} Coding: {result.tests_passed} passed"
                 if result.tests_failed:
                     summary += f", {result.tests_failed} failed"
@@ -451,7 +451,7 @@ class ResearchMixin:
 
                 failed_patches = [p for p in result.patches if p.get("status") == "error"]
                 if failed_patches:
-                    lines = ["⚠️ Не применены патчи:"]
+                    lines = ["Не применены патчи:"]
                     for p in failed_patches:
                         lines.append(f"  • {p.get('path', '?')}: {p.get('error', '')}")
                     self._add_message("system", "\n".join(lines))
@@ -493,25 +493,25 @@ class ResearchMixin:
         analyst_name = self._get_role_name(Role.ANALYST)
 
         if kind == "classify":
-            self.status_label.setText(f"🧠 {planner_name}: Классификация…")
+            self.status_label.setText(f"{planner_name}: Классификация…")
         elif kind == "plan":
             task = data.get("task", "?")
             files = data.get("files", 0)
             deep = data.get("deep", False)
             self.status_label.setText(
-                f"📋 {planner_name}: План [{task}], файлов={files}" + (" (deep)" if deep else "")
+                f"План [{task}]: {planner_name}, файлов={files}" + (" (deep)" if deep else "")
             )
         elif kind == "coverage":
             val = float(data.get("value", 0.0))
             self.status_label.setText(f"📊 Покрытие: {val:.0%}")
         elif kind == "synthesize":
-            self.status_label.setText(f"✍️ {analyst_name}: Синтез ответа (это может занять время)…")
+            self.status_label.setText(f"{analyst_name}: Синтез ответа (это может занять время)…")
         elif kind == "regen":
-            self.status_label.setText(f"🔄 {analyst_name}: Регенерация ({str(data.get('reason', ''))[:80]})")
+            self.status_label.setText(f"{analyst_name}: Регенерация ({str(data.get('reason', ''))[:80]})")
         elif kind == "fallback":
             self._add_message(
                 "system",
-                f"⚠️ Оркестратор упал, использую старый ReAct: {data.get('reason', '')[:120]}",
+                f"Оркестратор упал, использую старый ReAct: {data.get('reason', '')[:120]}",
             )
         elif kind == "done":
             elapsed = data.get("elapsed_s")
@@ -521,10 +521,10 @@ class ResearchMixin:
     @Slot(str)
     def _on_pool_progress(self, message: str) -> None:
         """Прогресс загрузки двух моделей — в status + pipeline label."""
-        self.status_label.setText(f"⚙️ {message}")
+        self.status_label.setText(str(message))
         old_label = getattr(self, "pipeline_status_label", None)
         if old_label is not None:
-            old_label.setText(f"⏳ {message}")
+            old_label.setText(str(message))
             old_label.setStyleSheet(
                 "font-size: 11px; padding: 2px 6px; color: #e5c07b;"
                 " background: rgba(128,128,128,0.08); border-radius: 3px;"

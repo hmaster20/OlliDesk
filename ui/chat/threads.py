@@ -459,7 +459,7 @@ class AgentChatThread(QThread):
             elif kind == "synthesize":
                 self.status_changed.emit("✍️ Синтез ответа (7B CPU)…")
             elif kind == "regen":
-                self.thought_chunk.emit(f"🔄 Регенерация: {data.get('reason', '')}\n")
+                self.thought_chunk.emit(f"Регенерация: {data.get('reason', '')}\n")
             elif kind == "regen_skipped":
                 self.thought_chunk.emit(
                     f"⏭ Регенерация пропущена ({data.get('reason', '')}) — оставляю первый вариант\n"
@@ -1050,7 +1050,7 @@ class _ModelPoolLoadThread(QThread):
             finally:
                 loop.close()
 
-            self.progress.emit(f"✅ Парк готов: {', '.join(sorted(r.value for r in roles_loaded))}")
+            self.progress.emit(f"Парк готов: {', '.join(sorted(r.value for r in roles_loaded))}")
             self.finished.emit(pool)
 
         except Exception as e:

@@ -7,7 +7,7 @@
 3. Список прочитанных файлов.
 4. Все гипотезы с их финальными статусами и доказательствами.
 
-Кнопка «📋 Скопировать в Markdown» кладёт готовый блок в буфер обмена —
+Кнопка «Скопировать в Markdown» кладёт готовый блок в буфер обмена —
 вставить в commit message, PR-описание или `AGENTS.md`.
 """
 
@@ -89,12 +89,12 @@ class ChatResearchPassport(QWidget):
         header.setContentsMargins(0, 0, 0, 0)
         header.setSpacing(6)
 
-        title = QLabel("🔎 Паспорт исследования")
+        title = QLabel("Паспорт исследования")
         title.setProperty("class", "heading-small")
         header.addWidget(title)
         header.addStretch()
 
-        copy_btn = QPushButton("📋 Скопировать в Markdown")
+        copy_btn = QPushButton("Скопировать в Markdown")
         copy_btn.setToolTip("Скопировать сводку исследования в буфер обмена")
         copy_btn.setCursor(Qt.CursorShape.PointingHandCursor)
         copy_btn.setFocusPolicy(Qt.FocusPolicy.NoFocus)
@@ -145,11 +145,11 @@ class ChatResearchPassport(QWidget):
             f"📖 Прочитано: {_fmt_count(len(files_read), 'файл', 'файла', 'файлов')} ({_fmt_chars(total_chars)})"
         ]
         if searches:
-            kpi_parts.append(f"🔍 Поисков по коду: {_fmt_count(len(searches), 'поиск', 'поиска', 'поисков')}")
+            kpi_parts.append(f"Поисков по коду: {_fmt_count(len(searches), 'поиск', 'поиска', 'поисков')}")
 
         checks: list[str] = []
-        checks.append("✓ Точка входа" if self._summary.get("read_entry_point") else "✗ Точка входа")
-        checks.append("✓ Конфиг/README" if self._summary.get("read_config") else "✗ Конфиг/README")
+        checks.append("Точка входа: да" if self._summary.get("read_entry_point") else "Точка входа: нет")
+        checks.append("Конфиг/README: да" if self._summary.get("read_config") else "Конфиг/README: нет")
         kpi_parts.append(" | ".join(checks))
 
         kpi = QLabel(" · ".join(kpi_parts))

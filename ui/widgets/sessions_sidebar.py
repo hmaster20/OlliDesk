@@ -31,6 +31,7 @@ from PySide6.QtWidgets import (
 )
 
 from state.session_store import SessionStore
+from ui.icons import action_icon
 from ui.session_actions import (
     create_directory_from_session,
     export_session,
@@ -100,7 +101,8 @@ class SessionsSidebar(QWidget):
         self.new_chat_btn.clicked.connect(self.new_chat_requested.emit)
         header.addWidget(self.new_chat_btn)
 
-        self.new_project_btn = QPushButton("📁＋")
+        self.new_project_btn = QPushButton("＋")
+        self.new_project_btn.setIcon(action_icon("browse"))
         self.new_project_btn.setToolTip("Новый проект (группа)…")
         self.new_project_btn.setFixedWidth(36)
         self.new_project_btn.clicked.connect(self._create_project)
@@ -176,7 +178,7 @@ class SessionsSidebar(QWidget):
                     continue
                 name = str(project.get("name") or "Проект")
                 pinned = bool(project.get("pinned"))
-                label = f"📁 {name}" + (" 📌" if pinned else "")
+                label = name + (" (закреплён)" if pinned else "")
                 group = QTreeWidgetItem([label])
                 group.setData(0, _ROLE_PROJECT, pid)
                 group.setToolTip(0, str(project.get("path") or "Без каталога"))
@@ -190,7 +192,7 @@ class SessionsSidebar(QWidget):
             global_sessions = [
                 s for s in global_sessions if s.project_id is None and self._matches(s.title, s.project_path)
             ]
-            chats = QTreeWidgetItem(["💬 Чаты"])
+            chats = QTreeWidgetItem(["Чаты"])
             chats.setData(0, _ROLE_PROJECT, "")
             self.tree.addTopLevelItem(chats)
             for session in global_sessions:
@@ -225,14 +227,14 @@ class SessionsSidebar(QWidget):
         if session.last_message_preview:
             lines.append(f"Последнее: {session.last_message_preview}")
         if session.pinned:
-            lines.append("📌 Закреплён")
+            lines.append("Закреплён")
         return "\n".join(lines)
 
     def _make_session_item(self, session) -> QTreeWidgetItem:
         title = (session.title or "").strip() or "Без названия"
-        icon = "🤖" if session.last_mode == "agent" else "💬"
+        icon = "A" if session.last_mode == "agent" else "Ч"
         prefix = f"{icon} "
-        suffix = " 📌" if session.pinned else ""
+        suffix = " (закреплён)" if session.pinned else ""
         item = QTreeWidgetItem([f"{prefix}{title}{suffix}"])
         item.setData(0, _ROLE_SESSION, session.id)
         item.setData(0, _ROLE_TITLE, title)
@@ -467,7 +469,7 @@ class SessionsSidebar(QWidget):
     def _move_session(self, session_id: str) -> None:
         """13.4: перемещение с созданием группы на лету."""
         projects = self._store.list_projects()
-        labels = ["Без проекта"] + [f"📁 {p['name']}" for p in projects] + ["＋ Новая группа…"]
+        labels = ["Без проекта"] + [str(p["name"]) for p in projects] + ["＋ Новая группа…"]
         session = self._store.get_session(session_id)
         current = 0
         for index, project in enumerate(projects):

@@ -560,6 +560,7 @@ MainWindow (QMainWindow, ui/main_window.py) — корень композици�
 | `ui/menus.py` | `AppMenuBar` — меню + Recent Projects + тумблеры + профили; `set_config()`, `set_recent_projects()`, `_refresh_profiles_menu()`. Сигналы: `export_chat_requested`, `profile_selected`, `profile_editor_requested`, `benchmark_requested`, `command_palette_requested`, `permissions_requested`, `memory_requested`, `agent_settings_requested`, `hotkeys_requested`. **13.7**: View разбит на «Панели / Модели / Инструменты / Настройки»; «Подтверждать запросы в интернет (пока не действует)» отключён; меню статус-бара строится из `ui.status_pills` |
 | `ui/command_registry.py` | `CommandRegistry`, `PaletteCommand` |
 | `ui/status_pills.py` | **13.7** единый список id статус-пилюль: `STATUS_PILL_GROUPS`, `STATUS_PILL_LABELS`, `STATUS_PILL_IDS`. Импортируют `ui/menus.py` и `ui/widgets/status_dashboard.py`; новый id добавляется только здесь |
+| `ui/icons.py` | **13.8** единый набор иконок: локальные SVG → `QIcon` (`icon`, `tool_icon`, `action_icon`), цвет из `ui.theme.current_colors()`; текстовый fallback `glyph`/`tool_glyph`; `TOOL_ICONS` синхронизирована с `tools/registry.py::ALL_TOOLS` (`apply_patch` — разрешённый локальный инструмент), `ACTION_ICONS` — действия UI. Тест: `tests/ui/test_tool_icons.py` |
 | `ui/theme.py` | `ColorTokens`/`TypographyTokens`/`SpacingTokens`/`RadiusTokens`, `_build_qss`, `DARK_STYLESHEET`/`LIGHT_STYLESHEET`, `get_colors`, `get_stylesheet` |
 | `ui/widgets/auto_scroll.py` | `AutoScrollArea`: sticky-to-bottom с порогом 32 px, кнопка «▼ Вниз» |
 | `ui/widgets/chat_model_selector.py` | **13.5** `ChatModelSelector` — единый «Модель чата»: SLM + Ollama в одном ComboBox, сигнал `chat_model_selected(kind, model_id)`, `set_models`, `current_selection`, `select`, `sync_loaded`. Не загружает веса |
@@ -1228,3 +1229,11 @@ uv run pytest --cov=agents --cov=core --cov=fs --cov=state --cov=tools --cov=ui 
     в `ui/status_pills.py`; `StatusDashboard._MODE_PILLS["agent"]` равен полному
     списку, а меню строится из тех же констант. Новые пилюли добавлять только
     через единый список, иначе тест `test_menu_groups.py` упадёт.
+54. **Иконки 13.8.** Функциональные иконки — только из `ui/icons.py`
+    (`tool_icon`/`action_icon`, при необходимости `tool_glyph`/`glyph` для
+    rich-text и логов): не добавляй новые эмодзи в кнопки/статусы. `TOOL_ICONS`
+    обязана покрывать `tools/registry.py::ALL_TOOLS`; `apply_patch` — единственное
+    разрешённое имя вне реестра (регистрируется локально в Orchestrator).
+    Новый инструмент = обновить карту + `tests/ui/test_tool_icons.py`. Цвет
+    SVG-контуров берётся из `ui.theme.current_colors()`, поэтому после смены
+    темы иконки не остаются в старой палитре.

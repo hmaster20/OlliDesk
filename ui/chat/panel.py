@@ -92,6 +92,7 @@ from ui.chat.threads import (
     _OllamaCheckThread,
     _SLMLoadThread,
 )
+from ui.icons import action_icon
 from ui.mode_presets import (
     MODE_UI_ORDER,
     mode_from_index,
@@ -169,20 +170,20 @@ _COLLAPSE_BUFFER = 20
 # почти на всю ширину и читаются хуже.
 _MAX_BUBBLE_WIDTH = 900
 
-# 13.2: единая высота кнопок композера (📎/▶/■/▶▶).
+# 13.2: единая высота кнопок композера.
 _COMPOSER_BUTTON_HEIGHT = 40
 
 # Явное описание режимов для тултипов селектора: что включено и почему.
 # 12.3: Plan убран из UI; порядок совпадает с `MODE_UI_ORDER` (chat, agent).
 _MODE_DESCRIPTIONS: dict[int, str] = {
     0: (
-        "💬 Chat — обычный диалог с моделью.\n"
+        "Chat — обычный диалог с моделью.\n"
         "Инструменты только для чтения: чтение файлов, поиск по коду, "
         "погода, время, курсы.\n"
         "Ничего не меняет на диске. Подходит для вопросов и объяснений."
     ),
     1: (
-        "🤖 Agent — полный доступ.\n"
+        "Agent — полный доступ.\n"
         "Все инструменты: чтение, запись файлов, Git-снапшоты, поиск, web.\n"
         "Может менять проект (операции записи подтверждаются)."
     ),
@@ -521,7 +522,7 @@ class ChatPanel(QWidget, BackendsMixin, ResearchMixin, OllamaModelsMixin):
 
         p = _Path(path).expanduser().resolve()
         if not p.is_file():
-            self._add_message("system", f"❌ Не файл: {p}")
+            self._add_message("system", f"Не файл: {p}")
             return
         from fs.audio_extractors import is_audio
         from fs.document_extractors import is_document
@@ -545,13 +546,13 @@ class ChatPanel(QWidget, BackendsMixin, ResearchMixin, OllamaModelsMixin):
     def _attach_image(self, path) -> None:
         """OCR изображения + миниатюра."""
         if self._media_busy:
-            self._add_message("system", "⏳ Дождитесь завершения распознавания.")
+            self._add_message("system", "Дождитесь завершения распознавания.")
             return
         from fs.image_extractors import extract_image, image_thumbnail_base64
         from fs.media_cache import get_cached, set_cached
 
         self._media_busy = True
-        self.status_label.setText(f"⏳ OCR {path.name}…")
+        self.status_label.setText(f"OCR {path.name}…")
 
         try:
             cached = get_cached(path, "image")
@@ -576,9 +577,9 @@ class ChatPanel(QWidget, BackendsMixin, ResearchMixin, OllamaModelsMixin):
                 },
             )
             summary = (
-                f"🖼 Прикреплено изображение: {attached.name} ({len(text)} символов OCR)."
+                f"Изображение прикреплено: {attached.name} ({len(text)} символов OCR)."
                 if text
-                else f"🖼 Изображение {attached.name} прикреплено (текст не распознан)."
+                else f"Изображение {attached.name} прикреплено (текст не распознан)."
             )
             # В user-пузыре с миниатюрой.
             self._add_message(
@@ -594,13 +595,13 @@ class ChatPanel(QWidget, BackendsMixin, ResearchMixin, OllamaModelsMixin):
     def _attach_audio(self, path) -> None:
         """[9.7] STT аудио."""
         if self._media_busy:
-            self._add_message("system", "⏳ Дождитесь завершения распознавания.")
+            self._add_message("system", "Дождитесь завершения распознавания.")
             return
         from fs.audio_extractors import transcribe_audio
         from fs.media_cache import get_cached, set_cached
 
         self._media_busy = True
-        self.status_label.setText(f"⏳ Распознавание речи {path.name}…")
+        self.status_label.setText(f"Распознавание речи {path.name}…")
         try:
             cached = get_cached(path, "audio")
             if cached is not None:
@@ -623,9 +624,9 @@ class ChatPanel(QWidget, BackendsMixin, ResearchMixin, OllamaModelsMixin):
                 },
             )
             summary = (
-                f"🎵 Прикреплено аудио: {attached.name} ({len(text)} символов расшифровки)."
+                f"Аудио прикреплено: {attached.name} ({len(text)} символов расшифровки)."
                 if text
-                else f"🎵 Аудио {attached.name} прикреплено (расшифровка пуста)."
+                else f"Аудио {attached.name} прикреплено (расшифровка пуста)."
             )
             self._add_message("user", f"[Прикреплено аудио: {attached.name}]")
             self._add_message("system", summary)
@@ -636,13 +637,13 @@ class ChatPanel(QWidget, BackendsMixin, ResearchMixin, OllamaModelsMixin):
     def _attach_video(self, path) -> None:
         """STT видео."""
         if self._media_busy:
-            self._add_message("system", "⏳ Дождитесь завершения распознавания.")
+            self._add_message("system", "Дождитесь завершения распознавания.")
             return
         from fs.media_cache import get_cached, set_cached
         from fs.video_extractors import extract_transcript
 
         self._media_busy = True
-        self.status_label.setText(f"⏳ Распознавание {path.name}…")
+        self.status_label.setText(f"Распознавание {path.name}…")
         try:
             cached = get_cached(path, "video")
             if cached is not None:
@@ -665,9 +666,9 @@ class ChatPanel(QWidget, BackendsMixin, ResearchMixin, OllamaModelsMixin):
                 },
             )
             summary = (
-                f"🎬 Прикреплено видео: {attached.name} ({len(text)} символов расшифровки)."
+                f"Видео прикреплено: {attached.name} ({len(text)} символов расшифровки)."
                 if text
-                else f"🎬 Видео {attached.name} прикреплено (расшифровка пуста)."
+                else f"Видео {attached.name} прикреплено (расшифровка пуста)."
             )
             self._add_message("user", f"[Прикреплено видео: {attached.name}]")
             self._add_message("system", summary)
@@ -689,14 +690,14 @@ class ChatPanel(QWidget, BackendsMixin, ResearchMixin, OllamaModelsMixin):
             content = path.read_text(encoding="utf-8", errors="replace")
         except Exception as e:
             logger.error(f"@file: ошибка чтения {path}: {e}")
-            self._add_message("system", f"❌ Не удалось прочитать файл: {e}")
+            self._add_message("system", f"Не удалось прочитать файл: {e}")
             return
 
         attached = self._attached_files.add(path, content)
         logger.info(f"@file: прикреплён {path} ({attached.size_chars} символов)")
         self._add_message(
             "system",
-            f"📎 Прикреплён файл: {attached.name} "
+            f"Прикреплён файл: {attached.name} "
             f"({attached.lines} строк, {attached.size_chars} символов). "
             "В контекст попадёт только начало и конец, остальное — "
             "через инструмент read_attached_file.",
@@ -713,12 +714,12 @@ class ChatPanel(QWidget, BackendsMixin, ResearchMixin, OllamaModelsMixin):
         except Exception:
             use_ocr = False
 
-        self.status_label.setText(f"⏳ Извлечение текста из {path.name}…")
+        self.status_label.setText(f"Извлечение текста из {path.name}…")
         try:
             result = extractor(path, use_ocr=use_ocr)
         except Exception as e:
             logger.exception(f"Документ {path.name}: ошибка извлечения")
-            self._add_message("system", f"❌ Не удалось извлечь текст: {e}")
+            self._add_message("system", f"Не удалось извлечь текст: {e}")
             self.status_label.setText("Готов к работе")
             return
 
@@ -746,7 +747,7 @@ class ChatPanel(QWidget, BackendsMixin, ResearchMixin, OllamaModelsMixin):
         )
         self._add_message(
             "system",
-            f"📎 Прикреплён документ: {attached.name}{ocr_mark} "
+            f"Прикреплён документ: {attached.name}{ocr_mark} "
             f"({result.pages} стр., {attached.size_chars} символов). "
             "В контекст попадёт только начало и конец, остальное — "
             "через инструмент read_attached_file.",
@@ -824,12 +825,12 @@ class ChatPanel(QWidget, BackendsMixin, ResearchMixin, OllamaModelsMixin):
 
     def _handle_path_command(self, kind: str, path_str: str, rest: str) -> None:
         if not path_str:
-            self._add_message("system", f"⚠️ Укажите путь после @{kind}")
+            self._add_message("system", f"Укажите путь после @{kind}")
             return
 
         path = Path(path_str).expanduser().resolve()
         if not path.exists():
-            self._add_message("system", f"❌ Путь не найден: {path}")
+            self._add_message("system", f"Путь не найден: {path}")
             return
 
         if kind == "path":
@@ -837,16 +838,16 @@ class ChatPanel(QWidget, BackendsMixin, ResearchMixin, OllamaModelsMixin):
 
         if kind == "dir":
             if not path.is_dir():
-                self._add_message("system", f"❌ Не директория: {path} (используйте @file)")
+                self._add_message("system", f"Не директория: {path} (используйте @file)")
                 return
             self._add_message(
                 "system",
-                f"📁 Прикреплена директория: {path} — идёт индексация, "
+                f"Каталог прикреплён: {path} — идёт индексация, "
                 "инструменты поиска по коду работают по ней.",
             )
             self.directory_attach_requested.emit(str(path))
         elif not path.is_file():
-            self._add_message("system", f"❌ Не файл: {path} (используйте @dir)")
+            self._add_message("system", f"Не файл: {path} (используйте @dir)")
             return
         else:
             self._attach_file(path)
@@ -1002,8 +1003,8 @@ class ChatPanel(QWidget, BackendsMixin, ResearchMixin, OllamaModelsMixin):
         top_bar.setContentsMargins(0, 0, 0, 0)
         top_bar.setSpacing(SPACE.sm)
 
-        # [9.2] Кнопка «📁» — переключатель дерева проекта.
-        self.project_tree_btn = QPushButton("📁")
+        # [9.2] Кнопка каталога — переключатель дерева проекта.
+        self.project_tree_btn = QPushButton("Каталог")
         self.project_tree_btn.setToolTip("Показать/скрыть дерево проекта (F4)")
         self.project_tree_btn.setCheckable(True)
         self.project_tree_btn.setChecked(False)
@@ -1034,13 +1035,13 @@ class ChatPanel(QWidget, BackendsMixin, ResearchMixin, OllamaModelsMixin):
             top_bar.addWidget(self._profiles_selector)
 
         # 12.3: тумблеры Chat вместо профилей. В Agent скрыты.
-        self.rag_toggle = QCheckBox("📚 Документы")
+        self.rag_toggle = QCheckBox("Документы")
         self.rag_toggle.setToolTip(
             "Документы/RAG: чтение документов и кода, веб-поиск, гипотезы. "
             "Запись, git и shell запрещены."
         )
         self.rag_toggle.toggled.connect(self._on_chat_toggle_changed)
-        self.clean_toggle = QCheckBox("💬 Чистый диалог")
+        self.clean_toggle = QCheckBox("Чистый диалог")
         self.clean_toggle.setToolTip("Только диалог: без инструментов и RAG.")
         self.clean_toggle.toggled.connect(self._on_chat_toggle_changed)
         self._chat_toggles = (self.rag_toggle, self.clean_toggle)
@@ -1051,7 +1052,7 @@ class ChatPanel(QWidget, BackendsMixin, ResearchMixin, OllamaModelsMixin):
 
         # [9.4] Кнопка «Возврат в Разработку» — видна только когда активен
         # не-development профиль. Возврат одним кликом.
-        self.back_to_development_btn = QPushButton("➜ 🛠")
+        self.back_to_development_btn = QPushButton("Разработка")
         self.back_to_development_btn.setToolTip("Вернуться в профиль «Разработка»")
         self.back_to_development_btn.setStyleSheet(
             "QPushButton { font-size: 12px; padding: 2px 8px;"
@@ -1075,7 +1076,7 @@ class ChatPanel(QWidget, BackendsMixin, ResearchMixin, OllamaModelsMixin):
         self.role_combo.setToolTip(
             "Роль — это системный промпт, задающий стиль и специализацию ответов "
             "(хранится в ~/.ollidesk/roles/*.md).\n\n"
-            "• «🤖 Ассистент OlliDesk» — универсальная роль по умолчанию. "
+            "• «Ассистент OlliDesk» — универсальная роль по умолчанию. "
             "Подходит для большинства задач: код, объяснения, рефакторинг.\n"
             "• Специализированные роли (Python, C#, DevOps, Frontend, Security, "
             "Tech Writer, PM и др.) — узкий фокус: более точные и глубокие ответы "
@@ -1100,7 +1101,8 @@ class ChatPanel(QWidget, BackendsMixin, ResearchMixin, OllamaModelsMixin):
         self.model_combo.setMinimumWidth(200)
         self.model_combo.setStyleSheet("font-size: 13px; padding: 4px;")
 
-        self.refresh_models_btn = QPushButton("🔄")
+        self.refresh_models_btn = QPushButton()
+        self.refresh_models_btn.setIcon(action_icon("refresh"))
         self.refresh_models_btn.setToolTip("Проверить поддержку инструментов моделями")
         self.refresh_models_btn.setStyleSheet("font-size: 14px; padding: 2px 8px;")
         self.refresh_models_btn.clicked.connect(self.refresh_models_requested.emit)
@@ -1123,7 +1125,8 @@ class ChatPanel(QWidget, BackendsMixin, ResearchMixin, OllamaModelsMixin):
 
         # [12.2] Явная загрузка локальной модели: в ленивом режиме модель
         # не поднимается при старте, только по этой кнопке или первому запросу.
-        self.load_model_btn = QPushButton("⚡ Загрузить модель")
+        self.load_model_btn = QPushButton("Загрузить модель")
+        self.load_model_btn.setIcon(action_icon("model"))
         self.load_model_btn.setToolTip(
             "Загрузить локальную модель в память.\n"
             "В ленивом режиме (slm.auto_load=false) автозагрузка отключена — "
@@ -1167,7 +1170,7 @@ class ChatPanel(QWidget, BackendsMixin, ResearchMixin, OllamaModelsMixin):
         self.model_combo.currentIndexChanged.connect(self._on_model_changed)
 
         self.mode_combo = QComboBox()
-        self.mode_combo.addItems(["💬 Chat", "🤖 Agent"])
+        self.mode_combo.addItems(["Chat", "Agent"])
         for index, description in _MODE_DESCRIPTIONS.items():
             self.mode_combo.setItemData(index, description, Qt.ItemDataRole.ToolTipRole)
         self.mode_combo.setStyleSheet("font-size: 13px; padding: 4px;")
@@ -1176,7 +1179,8 @@ class ChatPanel(QWidget, BackendsMixin, ResearchMixin, OllamaModelsMixin):
         self.mode_combo.currentIndexChanged.connect(self._on_mode_changed)
         self.mode_combo.setCurrentIndex(mode_index("agent"))
 
-        self.gear_btn = QPushButton("⚙")
+        self.gear_btn = QPushButton()
+        self.gear_btn.setIcon(action_icon("settings"))
         self.gear_btn.setToolTip("Настройки агента")
         self.gear_btn.setStyleSheet(
             "QPushButton { font-size: 16px; padding: 2px 8px; border: none;"
@@ -1199,7 +1203,7 @@ class ChatPanel(QWidget, BackendsMixin, ResearchMixin, OllamaModelsMixin):
         # 12.4: токены темы вместо захардкоженных цветов (белая полоса в тёмной теме).
         colors = get_colors("dark" if self._is_dark else "light")
 
-        self.tool_status_label = QLabel("🔧 Инструменты активны")
+        self.tool_status_label = QLabel("Инструменты активны")
         self.tool_status_label.setStyleSheet(
             f"font-size: 12px; padding: 4px 8px; background: {colors.surface_alt};"
             f" color: {colors.success}; border: 1px solid {colors.success};"
@@ -1295,8 +1299,9 @@ class ChatPanel(QWidget, BackendsMixin, ResearchMixin, OllamaModelsMixin):
         self._path_popup = PathPopup(self)
         self._path_popup.path_selected.connect(self._on_path_completed)
 
-        # [9.7] Кнопка «📎 Скрепка».
-        self.attach_btn = QPushButton("📎")
+        # [9.7] Кнопка вложения файла.
+        self.attach_btn = QPushButton("Вложить")
+        self.attach_btn.setIcon(action_icon("attach"))
         self.attach_btn.setToolTip(
             "Прикрепить файл: изображение (OCR), аудио/видео (STT), "
             "PDF/DOCX (текст). Также можно перетащить файл в чат."
@@ -1313,6 +1318,7 @@ class ChatPanel(QWidget, BackendsMixin, ResearchMixin, OllamaModelsMixin):
 
         # [13.6] «Обзор…» — выбор папки с вставкой `@dir "<path>" `.
         self.browse_btn = QPushButton("Обзор…")
+        self.browse_btn.setIcon(action_icon("browse"))
         self.browse_btn.setToolTip(
             "Выбрать папку и вставить @dir с путём (кавычки добавляются для пробелов)"
         )
@@ -1323,7 +1329,8 @@ class ChatPanel(QWidget, BackendsMixin, ResearchMixin, OllamaModelsMixin):
 
         # Кнопка «Продолжить» показывается только при исчерпании лимита
         # итераций (см. _on_iteration_limit_exceeded / _continue_after_limit).
-        self.continue_btn = QPushButton("▶ Продолжить")
+        self.continue_btn = QPushButton("Продолжить")
+        self.continue_btn.setIcon(action_icon("continue"))
         self.continue_btn.setToolTip(
             "Дать агенту больше шагов: увеличить лимит в 2 раза (макс. 200) "
             "и повторить запрос с текущей историей."
@@ -1337,9 +1344,10 @@ class ChatPanel(QWidget, BackendsMixin, ResearchMixin, OllamaModelsMixin):
         self.continue_btn.setFixedHeight(_COMPOSER_BUTTON_HEIGHT)
         input_layout.addWidget(self.continue_btn, alignment=Qt.AlignmentFlag.AlignBottom)
 
-        self.continue_unlimited_btn = QPushButton("▶▶ До результата")
+        self.continue_unlimited_btn = QPushButton("До результата")
+        self.continue_unlimited_btn.setIcon(action_icon("continue"))
         self.continue_unlimited_btn.setToolTip(
-            "Снять бюджеты по времени, токенам и итерациям. Остановить можно только кнопкой «■»."
+            "Снять бюджеты по времени, токенам и итерациям. Остановить можно только кнопкой «Стоп»."
         )
         self.continue_unlimited_btn.setStyleSheet(
             "font-size: 13px; padding: 8px 12px; background: #7a3f12;"
@@ -1350,7 +1358,8 @@ class ChatPanel(QWidget, BackendsMixin, ResearchMixin, OllamaModelsMixin):
         self.continue_unlimited_btn.setFixedHeight(_COMPOSER_BUTTON_HEIGHT)
         input_layout.addWidget(self.continue_unlimited_btn, alignment=Qt.AlignmentFlag.AlignBottom)
 
-        self.send_btn = QPushButton("▶ Отправить")
+        self.send_btn = QPushButton("Отправить")
+        self.send_btn.setIcon(action_icon("send"))
         self.send_btn.setStyleSheet(
             "font-size: 14px; padding: 8px 20px; background: #1976d2;"
             " color: white; border: none; border-radius: 4px;"
@@ -1487,7 +1496,7 @@ class ChatPanel(QWidget, BackendsMixin, ResearchMixin, OllamaModelsMixin):
                         self._path_popup.accept_current()
                         return True
                 # 13.1: Ctrl+Enter отправляет только в простое. Во время
-                # генерации он не отменяет прогон — для этого Esc или «■».
+                # генерации он не отменяет прогон — для этого Esc или «Стоп».
                 if (
                     event.key() in (Qt.Key.Key_Return, Qt.Key.Key_Enter)
                     and event.modifiers() & Qt.KeyboardModifier.ControlModifier
@@ -1510,7 +1519,7 @@ class ChatPanel(QWidget, BackendsMixin, ResearchMixin, OllamaModelsMixin):
         return AgentMode.AGENT if mode == "agent" else AgentMode.CHAT
 
     def _add_tool_message(self, name: str, content: str, is_error: bool = False):
-        prefix = "❌" if is_error else "🔧"
+        prefix = "Ошибка:" if is_error else "Инструмент:"
         display_text = f"{prefix} Инструмент: {name}\n{content[:500]}"
         if len(content) > 500:
             display_text += "\n... (результат обрезан)"
@@ -1831,7 +1840,7 @@ class ChatPanel(QWidget, BackendsMixin, ResearchMixin, OllamaModelsMixin):
                 "Рассуждение прервано пользователем."
             )
 
-        # [9.5.7] Активная карточка могла остаться «⏳» — прерываем.
+        # [9.5.7] Активная карточка могла остаться в ожидании — прерываем.
         if self._active_tool_card is not None:
             self._active_tool_card.set_result("Прервано пользователем", is_error=True)
             self._active_tool_card = None
@@ -1849,7 +1858,7 @@ class ChatPanel(QWidget, BackendsMixin, ResearchMixin, OllamaModelsMixin):
         self._set_activity_state("cancelled")
         self._add_message(
             "system",
-            "⏹ Генерация остановлена пользователем.\n"
+            "Генерация остановлена пользователем.\n"
             "Визуальный лог рассуждений сохранён выше для ознакомления, "
             "но НЕ будет учтён в следующем запросе.",
         )
@@ -1886,7 +1895,7 @@ class ChatPanel(QWidget, BackendsMixin, ResearchMixin, OllamaModelsMixin):
         return not ("ollama" in cfg.backends.enabled and self._router.active_backend == BackendType.OLLAMA)
 
     def _update_load_button(self, *_args) -> None:
-        """[12.2] Кнопка «⚡ Загрузить модель» видна, пока модель не в памяти."""
+        """[12.2] Кнопка загрузки модели видна, пока модель не в памяти."""
         btn = getattr(self, "load_model_btn", None)
         if btn is None:
             return
@@ -1913,24 +1922,24 @@ class ChatPanel(QWidget, BackendsMixin, ResearchMixin, OllamaModelsMixin):
                 try:
                     spec = self._model_pool.spec(role)
                     name = Path(spec.model_id).name.removesuffix(".gguf")
-                    text = f"🧠 {role.value[:4]}: {name[:24]}"
+                    text = f"{role.value[:4]}: {name[:24]}"
                     tooltip = f"Модель пула для режима {role.value}: {spec.model_id}"
                 except Exception:
                     logger.debug("Не удалось прочитать spec роли для пилюли", exc_info=True)
-                    text = "🧠 локальная модель"
+                    text = "локальная модель"
             elif self._slm_client is not None:
                 name = Path(self._slm_model_name).name if self._slm_model_name else "local"
-                text = f"🧠 {name[:28]}"
+                text = f"{name[:28]}"
                 tooltip = f"Локальная модель: {self._slm_model_name or name}"
             else:
-                text = "💤 Модель не загружена"
-                tooltip = "Локальная модель не в памяти — загрузится по запросу или кнопкой «⚡»."
+                text = "Модель не загружена"
+                tooltip = "Локальная модель не в памяти — загрузится по запросу или кнопкой загрузки."
         elif backend == BackendType.OLLAMA:
             model = self.active_model_name()
-            text = f"🌐 {model[:32]}"
+            text = f"Ollama: {model[:32]}"
             tooltip = f"Ollama-модель: {model}"
         else:
-            text = "⚙ rule-based"
+            text = "rule-based"
             tooltip = "LLM не активен — ответы по правилам."
 
         pill.setText(text)
@@ -1967,7 +1976,7 @@ class ChatPanel(QWidget, BackendsMixin, ResearchMixin, OllamaModelsMixin):
             if query:
                 self._start_web_search(query)
             else:
-                self._add_message("system", "⚠️ Укажите запрос после @web")
+                self._add_message("system", "Укажите запрос после @web")
             return
 
         parsed = self._extract_path_command(text)
@@ -1989,15 +1998,15 @@ class ChatPanel(QWidget, BackendsMixin, ResearchMixin, OllamaModelsMixin):
         # поднимаем модель и продолжим после `_on_slm_loaded`.
         if self._should_defer_for_slm():
             self._pending_send_text = text
-            self.status_label.setText("⏳ Загружаю локальную модель для запроса…")
+            self.status_label.setText("Загружаю локальную модель для запроса…")
             if self._pool_load_thread is not None and self._pool_load_thread.isRunning():
                 # Парк уже грузится (меню «Предзагрузить») — не поднимаем
                 # второй экземпляр весов, ждём существующий поток.
-                self._show_activity("⏳ Жду загрузки пайплайна…")
+                self._show_activity("Жду загрузки пайплайна…")
             elif not self._slm_loading:
                 self.load_slm_now()
             else:
-                self._show_activity("⏳ Жду загрузки локальной модели…")
+                self._show_activity("Жду загрузки локальной модели…")
             return
 
         self._create_session()
@@ -2083,7 +2092,7 @@ class ChatPanel(QWidget, BackendsMixin, ResearchMixin, OllamaModelsMixin):
 
     def _start_web_search(self, query: str):
         if not query.strip():
-            self._add_message("system", "⚠️ Укажите запрос после @web")
+            self._add_message("system", "Укажите запрос после @web")
             return
 
         self._create_session()
@@ -2091,13 +2100,13 @@ class ChatPanel(QWidget, BackendsMixin, ResearchMixin, OllamaModelsMixin):
         self._messages.append(user_message)
         if self._session_id:
             self.session_store.save_message(self._session_id, user_message)
-        self._add_message("user", f"🌐 Поиск в интернете: {query}")
+        self._add_message("user", f"Поиск в интернете: {query}")
 
         self._generating = True
         self._set_button_stop()
         self.input_edit.setEnabled(False)
-        self.status_label.setText("🌐 Поиск в интернете...")
-        self._show_activity(f"🌐 Ищу в интернете: {query}")
+        self.status_label.setText("Поиск в интернете...")
+        self._show_activity(f"Ищу в интернете: {query}")
 
         self._web_thread = WebSearchThread(
             router=self._router,
@@ -2126,9 +2135,9 @@ class ChatPanel(QWidget, BackendsMixin, ResearchMixin, OllamaModelsMixin):
 
         # [9.4] Профиль «Обучение» выключает RAG полностью.
         if self.vector_store and self._profile_rag_enabled:
-            self._show_activity("🔍 Сканирую проект…")
+            self._show_activity("Сканирую проект…")
             if self._rag_scope:
-                self._show_activity(f"🎯 Фокус на каталоге: {self._rag_scope[0]}/")
+                self._show_activity(f"Фокус на каталоге: {self._rag_scope[0]}/")
             self._rag_thread = RagSearchThread(
                 self.vector_store,
                 text,
@@ -2154,7 +2163,7 @@ class ChatPanel(QWidget, BackendsMixin, ResearchMixin, OllamaModelsMixin):
         if sources:
             self._show_sources(sources)
             summary = ", ".join(f"{p}:{s}" for p, s, _end in sources[:3])
-            self.status_label.setText(f"📚 Источники: {summary}")
+            self.status_label.setText(f"Источники: {summary}")
 
     @Slot(str)
     def _on_rag_error(self, error_msg: str):
@@ -2188,9 +2197,9 @@ class ChatPanel(QWidget, BackendsMixin, ResearchMixin, OllamaModelsMixin):
 
         # [9.4] Профиль «Обучение» выключает RAG полностью.
         if self.vector_store and self._profile_rag_enabled:
-            self._show_activity("🔍 Сканирую проект…")
+            self._show_activity("Сканирую проект…")
             if self._rag_scope:
-                self._show_activity(f"🎯 Фокус на каталоге: {self._rag_scope[0]}/")
+                self._show_activity(f"Фокус на каталоге: {self._rag_scope[0]}/")
             self._rag_thread = RagSearchThread(
                 self.vector_store,
                 text,
@@ -2214,7 +2223,7 @@ class ChatPanel(QWidget, BackendsMixin, ResearchMixin, OllamaModelsMixin):
         if sources:
             self._show_sources(sources)
             summary = ", ".join(f"{p}:{s}" for p, s, _end in sources[:3])
-            self.status_label.setText(f"📚 {summary}")
+            self.status_label.setText(f"Источники: {summary}")
         self._do_agent(text, mode, merged)
 
     # ---------------------------------------------------------
@@ -2330,7 +2339,7 @@ class ChatPanel(QWidget, BackendsMixin, ResearchMixin, OllamaModelsMixin):
 
         client, model_name = self._client_and_model(AgentMode.CHAT)
         if client is None:
-            self._add_message("system", "⚠️ Нет доступного LLM-бэкенда.")
+            self._add_message("system", "Нет доступного LLM-бэкенда.")
             self._reset_send_button()
             return
 
@@ -2385,7 +2394,7 @@ class ChatPanel(QWidget, BackendsMixin, ResearchMixin, OllamaModelsMixin):
 
         client, model_name = self._client_and_model(mode)
         if client is None:
-            self._add_message("system", "⚠️ Нет доступного LLM-бэкенда для агента.")
+            self._add_message("system", "Нет доступного LLM-бэкенда для агента.")
             self._reset_send_button()
             return
 
@@ -2703,7 +2712,7 @@ class ChatPanel(QWidget, BackendsMixin, ResearchMixin, OllamaModelsMixin):
                 return
             try:
                 target.unlink()
-                self.status_label.setText(f"↩ Удалён: {target.name}")
+                self.status_label.setText(f"Удалён: {target.name}")
                 logger.info(f"revert write_file: удалён {path}")
             except OSError as e:
                 QMessageBox.warning(self, "Ошибка", f"Не удалось удалить файл:\n{e}")
@@ -2716,7 +2725,7 @@ class ChatPanel(QWidget, BackendsMixin, ResearchMixin, OllamaModelsMixin):
                 from tools.git_ops import restore_snapshot
 
                 restored = restore_snapshot(snapshot_id)
-                self.status_label.setText(f"↩ Восстановлено из снапшота: {len(restored)} файл(ов)")
+                self.status_label.setText(f"Восстановлено из снапшота: {len(restored)} файл(ов)")
                 logger.info(f"revert write_file: snapshot {snapshot_id} → {restored}")
                 self.source_activated.emit(path, 0)
                 return
@@ -2735,7 +2744,7 @@ class ChatPanel(QWidget, BackendsMixin, ResearchMixin, OllamaModelsMixin):
         try:
             target.parent.mkdir(parents=True, exist_ok=True)
             target.write_text(original, encoding="utf-8")
-            self.status_label.setText(f"↩ Откат: {target.name}")
+            self.status_label.setText(f"Откат: {target.name}")
             logger.info(f"revert write_file: восстановлен {path}")
             self.source_activated.emit(path, 0)
         except OSError as e:
@@ -2810,7 +2819,7 @@ class ChatPanel(QWidget, BackendsMixin, ResearchMixin, OllamaModelsMixin):
                 )
 
     def toggle_live_events(self) -> None:
-        """12.4: пилюля «📡 N» разворачивает существующую ленту событий."""
+        """12.4: пилюля событий разворачивает существующую ленту."""
         if self.live_events_panel is not None:
             self.live_events_panel.toggle_expanded()
 
@@ -2853,7 +2862,7 @@ class ChatPanel(QWidget, BackendsMixin, ResearchMixin, OllamaModelsMixin):
         """Начало нового стрима — «печатает»."""
         logger.trace("stream_started")
         if hasattr(self, "send_btn"):
-            # Меняем иконку кнопки Stop — уже ■, добавим tooltip.
+            # Кнопка уже показывает «Стоп», добавим tooltip.
             self.send_btn.setToolTip("Остановить генерацию")
         if hasattr(self, "_dashboard"):
             self._dashboard.set_tools_active(False)
@@ -3175,12 +3184,12 @@ class ChatPanel(QWidget, BackendsMixin, ResearchMixin, OllamaModelsMixin):
                 self._restore_placeholder_batch(placeholder)
 
     _ACTIVITY_ICONS = {
-        "idle": "💤",
-        "thinking": "🤔",
-        "tool": "🔧",
-        "streaming": "✍️",
-        "error": "❌",
-        "cancelled": "⏹",
+        "idle": "готов",
+        "thinking": "думает",
+        "tool": "инструмент",
+        "streaming": "стрим",
+        "error": "ошибка",
+        "cancelled": "стоп",
     }
     _ACTIVITY_LABELS = {
         "idle": "Готов к работе",
@@ -3208,7 +3217,8 @@ class ChatPanel(QWidget, BackendsMixin, ResearchMixin, OllamaModelsMixin):
         colors = get_colors("dark" if self._is_dark else "light")
         if self._generating:
             bg = self._STOP_BUTTON_BG.get(self._activity_state, colors.danger)
-            self.send_btn.setText("■")
+            self.send_btn.setText("Стоп")
+            self.send_btn.setIcon(action_icon("stop"))
             self.send_btn.setStyleSheet(
                 f"font-size: 18px; padding: 8px 20px; background: {bg};"
                 " color: white; border: none; border-radius: 4px;"
@@ -3216,7 +3226,8 @@ class ChatPanel(QWidget, BackendsMixin, ResearchMixin, OllamaModelsMixin):
             label = self._ACTIVITY_LABELS.get(self._activity_state, self._activity_state)
             self.send_btn.setToolTip(f"{label}\nНажмите, чтобы остановить (Esc)")
         else:
-            self.send_btn.setText("▶ Отправить")
+            self.send_btn.setText("Отправить")
+            self.send_btn.setIcon(action_icon("send"))
             self.send_btn.setStyleSheet(
                 f"font-size: 14px; padding: 8px 20px; background: {colors.accent};"
                 " color: white; border: none; border-radius: 4px;"
@@ -3272,7 +3283,7 @@ class ChatPanel(QWidget, BackendsMixin, ResearchMixin, OllamaModelsMixin):
                 if not (summary["final_answer"] or "").strip():
                     reason = (result or "").strip() or "финальный синтез не был сформирован"
                     summary["final_answer"] = (
-                        "⚠️ **Финальный синтез не был сформирован.**\n\n"
+                        "**Финальный синтез не был сформирован.**\n\n"
                         f"Служебное сообщение агента: {reason}\n\n"
                         "Ниже — доказательная база (что успел прочитать агент) "
                         "и список гипотез. Попробуйте переформулировать вопрос "
@@ -3306,7 +3317,7 @@ class ChatPanel(QWidget, BackendsMixin, ResearchMixin, OllamaModelsMixin):
             self._messages.append(assistant_message)
             if self._session_id:
                 self.session_store.save_message(self._session_id, assistant_message)
-            self._show_activity("✅ Готово")
+            self._show_activity("Готово")
         # [11.1] Ответ с неподтверждёнными утверждениями — визуальная пометка.
         if self._last_assistant_widget is not None and needs_verification(
             result or self._current_assistant_text
@@ -3336,12 +3347,13 @@ class ChatPanel(QWidget, BackendsMixin, ResearchMixin, OllamaModelsMixin):
         self._set_activity_state("idle")
 
     def _set_button_stop(self) -> None:
-        """Fallback: ■ и красный фон. `_set_activity_state` уточнит цвет.
+        """Fallback: «Стоп» и красный фон. `_set_activity_state` уточнит цвет.
 
         Оставлен для совместимости (вызывается из `_start_chat`/`_start_agent`
         до `_set_activity_state("thinking")`).
         """
-        self.send_btn.setText("■")
+        self.send_btn.setText("Стоп")
+        self.send_btn.setIcon(action_icon("stop"))
         self.send_btn.setStyleSheet(
             "font-size: 18px; padding: 8px 20px; background: #d32f2f;"
             " color: white; border: none; border-radius: 4px;"
@@ -3361,7 +3373,7 @@ class ChatPanel(QWidget, BackendsMixin, ResearchMixin, OllamaModelsMixin):
         if self._active_tool_card is not None:
             self._active_tool_card.set_result(f"Ошибка: {error_msg[:200]}", is_error=True)
             self._active_tool_card = None
-        self._add_message("system", f"❌ Ошибка агента: {error_msg}")
+        self._add_message("system", f"Ошибка агента: {error_msg}")
         self._reset_send_button()
         self._set_activity_state("error", error_msg[:60])
         self._current_assistant_parts = []
@@ -3386,7 +3398,7 @@ class ChatPanel(QWidget, BackendsMixin, ResearchMixin, OllamaModelsMixin):
                 self._current_inbox_id = None
                 self._sync_inbox_indicator()
         self._show_activity(
-            "⏸ Достигнут предел шагов. «Продолжить» — ещё шаги, «Продолжить до результата» — без бюджета."
+            "Достигнут предел шагов. «Продолжить» — ещё шаги, «Продолжить до результата» — без бюджета."
         )
         self._set_activity_state("cancelled", "предел шагов")
         self.continue_btn.setVisible(True)
@@ -3412,8 +3424,8 @@ class ChatPanel(QWidget, BackendsMixin, ResearchMixin, OllamaModelsMixin):
         self.continue_btn.setVisible(False)
         self._add_message(
             "system",
-            "▶ Продолжаю до результата: бюджеты по времени/токенам/итерациям "
-            "сняты. Остановить можно кнопкой «■».",
+            "Продолжаю до результата: бюджеты по времени/токенам/итерациям "
+            "сняты. Остановить можно кнопкой «Стоп».",
         )
         from agents.agent_loop import SoftBudget
 
@@ -3455,7 +3467,7 @@ class ChatPanel(QWidget, BackendsMixin, ResearchMixin, OllamaModelsMixin):
         self.continue_btn.setVisible(False)
         self._add_message(
             "system",
-            f"▶ Продолжаю с увеличенным лимитом: {current} → {new_limit} шагов. "
+            f"Продолжаю с увеличенным лимитом: {current} → {new_limit} шагов. "
             "Модель начнёт с текущей истории, но получит больше бюджета. "
             "Если снова упрётся — кнопка появится опять.",
         )
@@ -3476,7 +3488,7 @@ class ChatPanel(QWidget, BackendsMixin, ResearchMixin, OllamaModelsMixin):
             self._dashboard.set_tools_active(active)
         colors = get_colors("dark" if self._is_dark else "light")
         if active:
-            self.tool_status_label.setText("🔧 Инструменты активны")
+            self.tool_status_label.setText("Инструменты активны")
             self.tool_status_label.setStyleSheet(
                 f"font-size: 12px; padding: 4px 8px; background: {colors.surface_alt};"
                 f" color: {colors.success}; border: 1px solid {colors.success};"
@@ -3484,7 +3496,7 @@ class ChatPanel(QWidget, BackendsMixin, ResearchMixin, OllamaModelsMixin):
             )
         else:
             self.tool_status_label.setText(
-                "⚠️ Инструменты отключены — модель не поддерживает вызов инструментов."
+                "Инструменты отключены — модель не поддерживает вызов инструментов."
             )
             self.tool_status_label.setStyleSheet(
                 f"font-size: 12px; padding: 4px 8px; background: {colors.surface_alt};"
@@ -3623,14 +3635,14 @@ class ChatPanel(QWidget, BackendsMixin, ResearchMixin, OllamaModelsMixin):
     def _on_web_finish(self):
         self._reset_send_button()
         self._last_assistant_widget = None
-        self._show_activity("✅ Готово")
-        self.status_label.setText("🌐 Поиск завершён")
+        self._show_activity("Готово")
+        self.status_label.setText("Поиск завершён")
 
     @Slot(str)
     def _on_web_error(self, error_msg: str):
-        self._add_message("system", f"❌ {error_msg}")
+        self._add_message("system", f"Ошибка: {error_msg}")
         self._reset_send_button()
-        self.status_label.setText("❌ Ошибка поиска")
+        self.status_label.setText("Ошибка поиска")
 
     def set_session_id(self, session_id: str):
         self._session_id = session_id
@@ -4055,7 +4067,7 @@ class ChatPanel(QWidget, BackendsMixin, ResearchMixin, OllamaModelsMixin):
             try:
                 roles = self._model_pool.loaded_roles()
                 if not roles:
-                    self._dashboard.set_pipeline("⏸", "пул пуст")
+                    self._dashboard.set_pipeline("пауза", "пул пуст")
                 else:
                     primary = [r.value for r in roles if r in (Role.ROUTER, Role.PLANNER, Role.CODER)]
                     short = " + ".join(primary) if primary else roles[0].value
@@ -4068,17 +4080,17 @@ class ChatPanel(QWidget, BackendsMixin, ResearchMixin, OllamaModelsMixin):
                             )
                         except Exception:
                             tooltip_lines.append(f"{r.value}=?")
-                    self._dashboard.set_pipeline("⚡", short, "\n".join(tooltip_lines))
+                    self._dashboard.set_pipeline("ok", short, "\n".join(tooltip_lines))
             except Exception:
-                self._dashboard.set_pipeline("⚡", "готов")
+                self._dashboard.set_pipeline("ok", "готов")
         elif self._pool_load_thread is not None and self._pool_load_thread.isRunning():
             self._dashboard.set_pipeline_loading("загрузка…")
         elif self._pool_load_failed:
-            self._dashboard.set_pipeline("⚠️", "недоступен (fallback)")
+            self._dashboard.set_pipeline("warn", "недоступен (fallback)")
         elif not self.project_root:
-            self._dashboard.set_pipeline("💤", "не активирован")
+            self._dashboard.set_pipeline("выкл", "не активирован")
         else:
-            self._dashboard.set_pipeline("⏸", "ожидание")
+            self._dashboard.set_pipeline("пауза", "ожидание")
         try:
             from agents.slm_selector import select_coder
             from core.config import load_config as _load_cfg
@@ -4092,11 +4104,11 @@ class ChatPanel(QWidget, BackendsMixin, ResearchMixin, OllamaModelsMixin):
             coder_info = select_coder(profile_coder_models=_profile_coders)
             if coder_info is not None:
                 is_coder = "coder" in coder_info.tags
-                icon = "⚡" if is_coder else "⚠️"
+                icon = "ok" if is_coder else "warn"
                 label = "coder" if is_coder else "coder (fallback)"
                 self._dashboard.set_coder(icon, label, coder_info.display_name)
             else:
-                self._dashboard.set_coder("⚠️", "coder (нет модели)", "Скачайте coder-модель")
+                self._dashboard.set_coder("warn", "coder (нет модели)", "Скачайте coder-модель")
         except Exception:
             logger.debug("Не удалось обновить coder-индикатор", exc_info=True)
         b_mode, b_avail = "isolated", False
@@ -4283,7 +4295,7 @@ class ChatPanel(QWidget, BackendsMixin, ResearchMixin, OllamaModelsMixin):
         except Exception as e:
             QMessageBox.critical(self, "Ошибка", f"Не удалось откатить:\n{e}")
             return
-        self.status_label.setText(f"↩ Восстановлено файлов: {len(restored)}")
+        self.status_label.setText(f"Восстановлено файлов: {len(restored)}")
         logger.info(f"undo snapshot {snapshot_id}: {restored}")
 
     def _safe_load_config(self):
@@ -4349,7 +4361,7 @@ class ChatPanel(QWidget, BackendsMixin, ResearchMixin, OllamaModelsMixin):
     @Slot(int, int)
     def _on_mcp_initialized(self, connected: int, total: int) -> None:
         """Пост-обработка инициализации MCP в GUI-потоке (9.8)."""
-        self.status_label.setText(f"✅ MCP: подключено {connected}/{total} серверов")
+        self.status_label.setText(f"MCP: подключено {connected}/{total} серверов")
         logger.info(f"MCP: {connected}/{total} серверов готовы")
         self._sync_dashboard()
 

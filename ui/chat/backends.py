@@ -90,7 +90,7 @@ class BackendsMixin:
         self.reset_pipeline()  # type: ignore[attr-defined]
         if not self._slm_autoload_enabled():
             logger.info("reload_slm: auto_load=false — модель остаётся выгруженной")
-            self.status_label.setText("💤 Локальная модель не загружена (ленивый режим)")
+            self.status_label.setText("Локальная модель не загружена (ленивый режим)")
             self._emit_backend_status()
             return
         self.status_label.setText("⏳ Перезагрузка локальной модели...")
@@ -237,7 +237,7 @@ class BackendsMixin:
             self._detect_and_load_slm()
         else:
             logger.info("SLM: auto_load=false — автозагрузка при старте отключена")
-            self.status_label.setText("💤 Локальная модель не загружена (ленивый режим)")
+            self.status_label.setText("Локальная модель не загружена (ленивый режим)")
             self._emit_backend_status()
         self._update_model_selector_visibility()
 
@@ -259,7 +259,7 @@ class BackendsMixin:
             return f"🖥 Локально · {name}"
         if backend == BackendType.RULE_BASED:
             if self._slm_client is None and self._model_pool is None and self._config_slm_enabled():
-                return "💤 SLM не загружена"
+                return "SLM не загружена"
             return "⚠️ Резерв (без LLM)"
         return "⛔ Нет доступного бэкенда"
 
@@ -302,7 +302,7 @@ class BackendsMixin:
         self._slm_loading = False
         logger.info(f"Локальная SLM загружена и доступна как fallback: {self._slm_model_name}")
         if self._router.active_backend == BackendType.LOCAL_SLM:
-            self.status_label.setText(f"✅ Локальная модель загружена: {self._slm_model_name}")
+            self.status_label.setText(f"Локальная модель загружена: {self._slm_model_name}")
         self._emit_backend_status()
         self._update_pipeline_status()  # type: ignore[attr-defined]
         emit_event(

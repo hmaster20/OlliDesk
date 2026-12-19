@@ -1326,10 +1326,12 @@ _detect_and_load_slm`; `set_project_root → QTimer(1500, _ensure_orchestrator)`
       Help → «Горячие клавиши» из `CommandRegistry`; «Подтверждать запросы в интернет»
       отключено и помечено как no-op; id статус-пилюль — единый список `ui.status_pills`.
       Тест: `tests/ui/test_menu_groups.py`.
-- [ ] **Этап 8 — Иконки (P2/P3):** единый набор `QIcon`/SVG вместо функциональных эмодзи;
-      синхронизировать карту иконок инструментов с `tools/registry.py`
-      (`run_tests`, `find_references`, `git_commit`, `browser_*`, `apply_patch`,
-      `undo_file_snapshot`); тест «каждый `ALL_TOOLS` имеет иконку/fallback».
+- [x] **Этап 8 — Иконки (P2/P3):** единый набор `QIcon`/SVG вместо функциональных
+      эмодзи в ключевых UI-местах (`ui/icons.py`: `tool_icon`/`action_icon` +
+      текстовый fallback); карта иконок инструментов синхронизирована с
+      `tools/registry.py` (`run_tests`, `find_references`, `git_commit`, `browser_*`,
+      `apply_patch`, `undo_file_snapshot`); тест «каждый `ALL_TOOLS` имеет
+      иконку/fallback» — `tests/ui/test_tool_icons.py`.
 
 Правки, затрагивающие раскладку/сайдбар/композер из 12.1–12.4, по-прежнему требуют
 сверки с `docs/UI_PREFLIGHT.md`. При закрытии этапов — обновлять `AGENTS.md` §4 (композиция,

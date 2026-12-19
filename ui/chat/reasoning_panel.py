@@ -8,7 +8,7 @@
   * 💭 «мысли» — текст модели до tool-call (когда нет reasoning_content);
   * 🤔 статусы AgentLoop («Анализирую запрос…», «Проверка ответа…»);
   * 🔧 вызовы инструментов с аргументами;
-  * ✓/✗ результаты инструментов (компактное превью);
+  * ok/err результаты инструментов (компактное превью);
   * 💡/🔬 гипотезы;
   * 🔁 нуджи и 📌 фазы.
 
@@ -183,7 +183,7 @@ class ReasoningPanel(QWidget):
         args_summary = ""
         if arguments:
             args_summary = ", ".join(f"{k}={_short(v)}" for k, v in arguments.items())
-        line = f'<span style="color: {_C.action};">🔧 {name}</span>'
+        line = f'<span style="color: {_C.action};">[tool] {name}</span>'
         if args_summary:
             line += f'<span style="color: {_C.muted};">({_escape(args_summary)})</span>'
         self._insert_html(line)
@@ -194,7 +194,7 @@ class ReasoningPanel(QWidget):
     def append_result(self, name: str, ok: bool, preview: str = "") -> None:
         """Записывает результат инструмента (краткая сводка)."""
         self._close_thought_block()
-        icon = "✓" if ok else "✗"
+        icon = "ok" if ok else "err"
         color = _C.result_ok if ok else _C.result_err
         preview_clean = (preview or "").strip().replace("\n", " ")
         if len(preview_clean) > 120:
@@ -246,13 +246,13 @@ class ReasoningPanel(QWidget):
     def append_phase(self, label: str) -> None:
         """Записывает фазу исследования."""
         self._close_thought_block()
-        self._insert_html(f'<span style="color: {_C.nudge}; font-style: italic;">📌 {_escape(label)}</span>')
+        self._insert_html(f'<span style="color: {_C.nudge}; font-style: italic;">[phase] {_escape(label)}</span>')
         self._insert_newline()
 
     def append_status(self, label: str) -> None:
-        """Произвольный статус агента («🧠 Размышляю…», «⏳ Подготовка…»).
+        """Произвольный статус агента («Размышляю…», «Подготовка…»).
 
-        В отличие от `append_phase` (📌) и `append_nudge` (🔁) — без
+        В отличие от `append_phase` и `append_nudge` — без
         собственной иконки, эмодзи приходит в тексте.
         """
         if not label:
@@ -267,7 +267,7 @@ class ReasoningPanel(QWidget):
         self._insert_newline()
         text = reason or "Рассуждение прервано пользователем."
         self._insert_html(
-            f'<span style="color: {_C.interrupt}; font-style: italic;">⏹ {_escape(text)}</span>'
+            f'<span style="color: {_C.interrupt}; font-style: italic;">стоп: {_escape(text)}</span>'
         )
         self._insert_newline()
         if not self._expanded:

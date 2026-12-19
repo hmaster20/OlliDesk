@@ -102,7 +102,7 @@ class TestShowEditorTab:
 
 class TestBackToChatButton:
     def test_button_emits_signal(self, main_window) -> None:
-        """Кнопка «💬 Чат» в тулбаре редактора эмитит сигнал.
+        """Кнопка «К чату» в тулбаре редактора эмитит сигнал.
 
         Проверяем только наличие сигнала в API (без клика — на клик
         сработает _show_chat_tab, это покрыто выше).

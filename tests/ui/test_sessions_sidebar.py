@@ -196,7 +196,7 @@ class TestGroupContextMenu:
         assert [pid for pid in project_ids if pid][0] == second
         item = _project_item(sidebar, second)
         assert item is not None
-        assert "📌" in item.text(0)
+        assert "(закреплён)" in item.text(0)
 
     def test_rename_project(self, sidebar, store, monkeypatch) -> None:
         pid = store.create_project("Старое")
@@ -283,7 +283,7 @@ class TestSessionCenter134:
         sidebar.refresh()
         item = self._session_item(sidebar, first)
         assert item is not None
-        assert "📌" in item.text(0)
+        assert "(закреплён)" in item.text(0)
         chats = None
         for i in range(sidebar.tree.topLevelItemCount()):
             top = sidebar.tree.topLevelItem(i)

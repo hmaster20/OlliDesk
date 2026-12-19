@@ -33,7 +33,7 @@ class ModeUiPreset:
 _PRESETS: dict[str, ModeUiPreset] = {
     "chat": ModeUiPreset(
         mode="chat",
-        label="💬 Chat",
+        label="Chat",
         show_pipeline_selectors=False,
         show_profiles_selector=False,
         show_role_picker=False,
@@ -42,7 +42,7 @@ _PRESETS: dict[str, ModeUiPreset] = {
     ),
     "agent": ModeUiPreset(
         mode="agent",
-        label="🤖 Agent",
+        label="Agent",
         show_pipeline_selectors=True,
         show_profiles_selector=False,
         show_role_picker=False,

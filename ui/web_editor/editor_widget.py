@@ -87,7 +87,7 @@ class EditorWidget(QWidget):
 
     Сигналы:
       * ``tabs_changed(int)`` — открыт/закрыт файл (0 → показать чат).
-      * ``back_to_chat_requested()`` — пользователь нажал «💬 Чат»
+      * ``back_to_chat_requested()`` — пользователь нажал «К чату»
         в тулбаре (MainWindow переключает страницу).
     """
 
@@ -141,7 +141,7 @@ class EditorWidget(QWidget):
         # [9.1] Кнопка «Чат» — возврат к базовому экрану. Живёт в тулбаре
         # редактора, потому что сам ChatPanel при показе редактора скрыт
         # (`QStackedWidget` в MainWindow).
-        self.back_to_chat_btn = QPushButton("💬 Чат")
+        self.back_to_chat_btn = QPushButton("К чату")
         self.back_to_chat_btn.setToolTip("Вернуться к чату (Ctrl+Shift+C). Вкладки файлов сохранятся.")
         self.back_to_chat_btn.setCursor(Qt.CursorShape.PointingHandCursor)
         self.back_to_chat_btn.setFocusPolicy(Qt.FocusPolicy.NoFocus)
@@ -365,8 +365,8 @@ class EditorWidget(QWidget):
 
         menu.addSeparator()
 
-        act_copy_path = menu.addAction("📋 Скопировать путь")
-        act_reveal = menu.addAction("📂 Открыть расположение файла")
+        act_copy_path = menu.addAction("Скопировать путь")
+        act_reveal = menu.addAction("Открыть расположение файла")
 
         chosen = menu.exec(self.tab_bar.mapToGlobal(pos))
         if chosen is None:
@@ -610,7 +610,7 @@ class EditorWidget(QWidget):
         Используется карточкой tool-call `write_file`: пользователь видит
         Monaco DiffEditor с `original_content` из `metadata` (то, что было
         до записи) ↔ `content` (что записано). Это ТРЕТЬЯ кнопка
-        («🔍 Показать diff»), помимо «📂 Открыть» и «↩ Откатить».
+        («Показать diff»), помимо «Открыть» и «Откатить».
 
         Args:
             original: Исходное содержимое (до записи).

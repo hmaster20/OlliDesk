@@ -28,6 +28,8 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
+from ui.icons import action_icon
+
 
 class ToolConfirmationDialog(QDialog):
     """Диалог подтверждения вызова инструмента."""
@@ -95,19 +97,22 @@ class ToolConfirmationDialog(QDialog):
 
         btn_layout = QHBoxLayout()
 
-        edit_btn = QPushButton("✏️ Редактировать аргументы")
+        edit_btn = QPushButton("Редактировать аргументы")
+        edit_btn.setIcon(action_icon("edit"))
         edit_btn.clicked.connect(self._edit_arguments)
         btn_layout.addWidget(edit_btn)
 
         btn_layout.addStretch()
 
-        reject_btn = QPushButton("❌ Отклонить")
+        reject_btn = QPushButton("Отклонить")
+        reject_btn.setIcon(action_icon("close"))
         reject_btn.setStyleSheet("padding: 6px 16px;")
         reject_btn.clicked.connect(self.reject)
         btn_layout.addWidget(reject_btn)
 
         # [2.7] Разрешить на эту сессию — добавляет в session_overrides.
-        allow_session_btn = QPushButton("📌 Разрешить на сессию")
+        allow_session_btn = QPushButton("Разрешить на сессию")
+        allow_session_btn.setIcon(action_icon("session"))
         allow_session_btn.setToolTip(
             "Разрешить этот инструмент на текущую сессию (сбрасывается при закрытии чата)."
         )
@@ -117,7 +122,8 @@ class ToolConfirmationDialog(QDialog):
         allow_session_btn.clicked.connect(self._approve_session)
         btn_layout.addWidget(allow_session_btn)
 
-        approve_btn = QPushButton("✅ Выполнить")
+        approve_btn = QPushButton("Выполнить")
+        approve_btn.setIcon(action_icon("send"))
         approve_btn.setStyleSheet(
             "padding: 6px 16px; background: #1976d2; color: white; border: none; border-radius: 4px;"
         )

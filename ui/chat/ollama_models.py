@@ -311,7 +311,7 @@ class OllamaModelsMixin:
     # Кнопка проверки tools (🔄)
     # ------------------------------------------------------------------
     def set_checking_state(self, is_checking: bool):
-        self.refresh_models_btn.setText("⏳" if is_checking else "🔄")
+        self.refresh_models_btn.setText("Проверка…" if is_checking else "Обновить")
 
     def set_refresh_button_text(self, text: str) -> None:
         """Меняет текст кнопки обновления моделей (⏹ Стоп / 🔄 / ⏳).

@@ -60,6 +60,7 @@ from ui.command_registry import CommandRegistry, PaletteCommand
 from ui.dialogs.agent_settings_dialog import AgentSettingsDialog
 from ui.dialogs.prompt_editor_dialog import PromptEditorDialog
 from ui.file_tree_controller import FileTreeController
+from ui.icons import action_icon
 from ui.indexing_controller import IndexingController
 from ui.menus import AppMenuBar
 from ui.mode_presets import normalize_mode
@@ -286,8 +287,8 @@ class MainWindow(QMainWindow):
         header_layout = QHBoxLayout()
         header_layout.setContentsMargins(0, SPACE.sm, 0, SPACE.sm)
         header_layout.setSpacing(SPACE.sm)
-        self.project_icon_label = QLabel("📁")
-        self.project_icon_label.setStyleSheet("font-size: 16px;")
+        self.project_icon_label = QLabel()
+        self.project_icon_label.setPixmap(action_icon("browse", 16).pixmap(16, 16))
         header_layout.addWidget(self.project_icon_label)
 
         self.project_title_label = QLabel("Каталог")
@@ -303,7 +304,8 @@ class MainWindow(QMainWindow):
         layout.addLayout(header_layout)
 
         # Кнопка Reindex наверху
-        self.reindex_btn = QPushButton("🔄 Переиндексировать")
+        self.reindex_btn = QPushButton("Переиндексировать")
+        self.reindex_btn.setIcon(action_icon("refresh"))
         self.reindex_btn.setStyleSheet("font-size: 13px; padding: 6px 8px;")
         self.reindex_btn.clicked.connect(self._reindex_project)
         self.reindex_btn.setVisible(False)
@@ -1345,7 +1347,7 @@ class MainWindow(QMainWindow):
         """Обрабатывает завершение индексации (UI)."""
         if self.index_progress.isVisible():
             self.index_progress.setValue(self.index_progress.maximum())
-            self.index_status_label.setText("✅ Индексация завершена")
+            self.index_status_label.setText("Индексация завершена")
 
         QTimer.singleShot(3000, self._hide_progress)
         self.reindex_btn.setEnabled(True)
@@ -1353,7 +1355,7 @@ class MainWindow(QMainWindow):
     @Slot(str)
     def _on_index_error(self, error_msg: str):
         """Обрабатывает ошибку индексации."""
-        self.index_status_label.setText(f"❌ Ошибка: {error_msg}")
+        self.index_status_label.setText(f"Ошибка: {error_msg}")
         self.index_progress.setVisible(True)  # keep visible
         self.reindex_btn.setEnabled(True)
 
@@ -1893,9 +1895,9 @@ class MainWindow(QMainWindow):
         self.status_bar.showMessage("Загрузка двух моделей (planner + analyst)…", 5000)
 
     _OLLAMA_CHECK_UI: dict[str, tuple[str, str, int]] = {
-        "checking": ("🔄 Проверка поддержки инструментов моделями...", "⏹ Стоп", 0),
+        "checking": ("Проверка поддержки инструментов моделями...", "Стоп", 0),
         "stopping": ("⏹ Останавливаю проверку (до 10 сек)...", "⏹ Останавливаю…", 0),
-        "idle": ("⏹ Проверка остановлена", "🔄", 3000),
+        "idle": ("Проверка остановлена", "Обновить", 3000),
         "background": (
             "⏹ Останавливаю проверку в фоне (завершится при следующем ответе Ollama)",
             "⏹ Останавливаю…",
@@ -1956,7 +1958,7 @@ class MainWindow(QMainWindow):
 
     @Slot(str, int, int)
     def _on_model_check_progress(self, model_name: str, current: int, total: int):
-        self.status_bar.showMessage(f"🔄 Проверка {current}/{total}: {model_name}...")
+        self.status_bar.showMessage(f"Проверка {current}/{total}: {model_name}...")
 
     @Slot(str, bool)
     def _on_model_checked(self, model_name: str, supports: bool):
@@ -1965,9 +1967,9 @@ class MainWindow(QMainWindow):
 
     @Slot(dict)
     def _on_model_check_finished(self, results: dict):
-        self.status_bar.showMessage("✅ Проверка моделей завершена", 5000)
+        self.status_bar.showMessage("Проверка моделей завершена", 5000)
         self.chat_panel.set_checking_state(False)
-        self.chat_panel.set_refresh_button_text("🔄")
+        self.chat_panel.set_refresh_button_text("Обновить")
         self.chat_panel.update_model_list()
         self.chat_panel.update_models(self.ollama_controller.available_models)
 

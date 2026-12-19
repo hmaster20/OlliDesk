@@ -76,7 +76,7 @@ class TestTabsChanged:
 class TestBackToChatSignal:
     def test_button_exists(self, editor: EditorWidget) -> None:
         assert hasattr(editor, "back_to_chat_btn")
-        assert editor.back_to_chat_btn.text() == "💬 Чат"
+        assert editor.back_to_chat_btn.text() == "К чату"
 
     def test_button_emits(self, editor: EditorWidget) -> None:
         received: list[bool] = []

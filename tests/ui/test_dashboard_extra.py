@@ -46,19 +46,15 @@ class TestMCPIndicator:
 
 
 class TestFreedomIndicator:
-    @pytest.mark.parametrize(
-        ("level", "icon"),
-        [
-            ("safe", "🔒"),
-            ("research", "🔍"),
-            ("development", "🛠"),
-            ("open", "🌐"),
-        ],
-    )
-    def test_levels(self, qapp, level: str, icon: str) -> None:
+    @pytest.mark.parametrize("level", ["safe", "research", "development", "open"])
+    def test_levels(self, qapp, level: str) -> None:
         dash = StatusDashboard()
         dash.set_freedom(level)
-        assert icon in dash.freedom.text()
+        text = dash.freedom.text().lower()
+        assert level[:3] in text
+        # 13.8: вместо эмодзи — текстовая метка уровня.
+        assert "🔒" not in dash.freedom.text()
+        assert "🌐" not in dash.freedom.text()
 
     def test_unknown(self, qapp) -> None:
         dash = StatusDashboard()

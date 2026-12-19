@@ -37,6 +37,7 @@ from PySide6.QtWidgets import (
 )
 
 from ui.chat.reasoning_panel import ReasoningPanel
+from ui.icons import action_icon, tool_glyph, tool_icon
 from ui.theme import ColorTokens, get_colors
 
 
@@ -705,10 +706,10 @@ class ToolCallCard(QWidget):
     """Карточка вызова инструмента (ToolCallPart + результат).
 
     Жизненный цикл:
-      1. `__init__` — pending (⏳), показывает `name(args)`.
+      1. `__init__` — pending, показывает `name(args)`.
       2. `set_result(content, is_error, metadata)`:
          * если `metadata` содержит `diff` и `path` (write_file) —
-           diff-сводка `+N −M` + кнопки «📂 Открыть» / «↩ Откатить»;
+           diff-сводка `+N −M` + кнопки «Открыть» / «Показать diff» / «Откатить»;
          * иначе — preview первых 200 символов + «▸ Показать полностью»
            (для длинных observation).
     """
@@ -721,40 +722,20 @@ class ToolCallCard(QWidget):
     # [10.9] Откат файлового снапшота.
     snapshot_undo_requested = Signal(str)
 
-    _ICONS: dict[str, str] = {
-        "read_file": "📖",
-        "write_file": "✏️",
-        "list_directory": "📁",
-        "search_codebase": "🔍",
-        "web_search": "🌐",
-        "get_weather": "🌤",
-        "get_current_datetime": "🕒",
-        "get_exchange_rate": "💱",
-        "get_exchange_rates_multi": "💱",
-        "get_git_status": "🔎",
-        "create_snapshot": "📸",
-        "undo_last_snapshot": "⏪",
-        "read_attached_file": "📄",
-        "record_hypothesis": "💡",
-        "update_hypothesis": "🔬",
-        "list_hypotheses": "📋",
-        "run_shell_command": "⚡",
-    }
-
     # [9.5.1] Палитра для тёмной/светлой темы: (bg, border, status_icon).
     # Выбор — в `_apply_state_style` по `self._dark`.
     _STATE_STYLES: dict[str, tuple[tuple[str, str, str], tuple[str, str, str]]] = {
         "pending": (
-            ("rgba(120,120,140,0.06)", "#3a3a48", "⏳"),
-            ("rgba(120,120,140,0.04)", "#d0d0d0", "⏳"),
+            ("rgba(120,120,140,0.06)", "#3a3a48", "..."),
+            ("rgba(120,120,140,0.04)", "#d0d0d0", "..."),
         ),
         "ok": (
-            ("rgba(80,160,80,0.08)", "#4a6a4a", "✓"),
-            ("rgba(80,160,80,0.08)", "#a5d6a7", "✓"),
+            ("rgba(80,160,80,0.08)", "#4a6a4a", "ok"),
+            ("rgba(80,160,80,0.08)", "#a5d6a7", "ok"),
         ),
         "error": (
-            ("rgba(200,80,80,0.10)", "#7a3a3a", "✗"),
-            ("rgba(200,80,80,0.08)", "#e0a0a0", "✗"),
+            ("rgba(200,80,80,0.10)", "#7a3a3a", "err"),
+            ("rgba(200,80,80,0.08)", "#e0a0a0", "err"),
         ),
     }
 
@@ -801,9 +782,10 @@ class ToolCallCard(QWidget):
         header.setContentsMargins(0, 0, 0, 0)
         header.setSpacing(6)
 
-        icon = self._ICONS.get(name, "🔧")
-        icon_label = QLabel(icon)
-        icon_label.setStyleSheet("font-size: 14px;")
+        # 13.8: иконка из единого SVG-набора; текст — fallback, а не эмодзи.
+        icon_label = QLabel()
+        icon_label.setPixmap(tool_icon(name).pixmap(16, 16))
+        icon_label.setToolTip(f"{name} · {tool_glyph(name)}")
         header.addWidget(icon_label)
 
         args_summary = _format_args_short(args)
@@ -821,7 +803,7 @@ class ToolCallCard(QWidget):
         )
         header.addWidget(self._name_label, stretch=1)
         # Status — по цвету темы.
-        self._status_label = QLabel("⏳")
+        self._status_label = QLabel("...")
         self._apply_state_style()  # выставит стиль статуса
         self._status_label.setStyleSheet("color: #7a7a8a; font-size: 13px; padding-left: 4px;")
         self._status_label.setToolTip("Инструмент ещё не выполнен")
@@ -1036,9 +1018,9 @@ class ToolCallCard(QWidget):
         if self._toggle_btn is not None:
             self._toggle_btn.setVisible(False)
 
-        # Сводка: «📄 file.py · +N −M (новый)».
+        # Сводка: «file.py · +N −M (новый)».
         parts: list[str] = []
-        parts.append(f"<b>📄 {_escape_diff(path)}</b>")
+        parts.append(f"<b>{_escape_diff(path)}</b>")
         stat_bits: list[str] = []
         if lines_added:
             stat_bits.append(f'<span style="color:#98c379;">+{lines_added}</span>')
@@ -1054,7 +1036,7 @@ class ToolCallCard(QWidget):
         path_display = path
         if len(path_display) > 60:
             path_display = "…" + path_display[-58:]
-        parts.append(f"<b>📄 {_escape_diff(path_display)}</b>")
+        parts.append(f"<b>{_escape_diff(path_display)}</b>")
         self._preview_label.setText(summary)
         self._preview_label.setToolTip(path)
         self._preview_label.setTextFormat(Qt.TextFormat.RichText)
@@ -1065,7 +1047,7 @@ class ToolCallCard(QWidget):
 
         # Синтаксическая ошибка (если есть) — предупреждение под сводкой.
         if syntax_error:
-            err_label = QLabel(f"⚠️ {syntax_error[:200]}")
+            err_label = QLabel(f"Ошибка синтаксиса: {syntax_error[:200]}")
             err_label.setWordWrap(True)
             err_label.setStyleSheet(
                 "color: #e5c07b; font-family: 'Consolas', monospace;"
@@ -1076,7 +1058,7 @@ class ToolCallCard(QWidget):
         # [10.8] LSP-диагностика — красный блок с jump-to-line.
         lsp_errors = meta.get("lsp_errors") or []
         if lsp_errors:
-            lsp_header = QLabel(f"⚠️ LSP: {len(lsp_errors)} ошибок")
+            lsp_header = QLabel(f"LSP: {len(lsp_errors)} ошибок")
             lsp_header.setStyleSheet(
                 "color: #e06c75; font-weight: 600; font-size: 11px; padding: 2px 0 2px 20px;"
             )
@@ -1091,10 +1073,11 @@ class ToolCallCard(QWidget):
                 more.setStyleSheet("color: #888; font-size: 11px; padding: 0 20px;")
                 self._body_layout.addWidget(more)
 
-        # [10.9] Кнопка «↩ Откатить снапшот», если есть snapshot_id.
+        # [10.9] Кнопка отката снапшота, если есть snapshot_id.
         snapshot_id = str(meta.get("snapshot_id") or "")
         if snapshot_id:
-            snap_btn = QPushButton(f"↩ Откатить (snapshot {snapshot_id[:15]}…)")
+            snap_btn = QPushButton(f"Откатить (snapshot {snapshot_id[:15]}…)")
+            snap_btn.setIcon(action_icon("undo"))
             snap_btn.setToolTip("Восстановить файл из снапшота, сделанного перед записью.")
             snap_btn.setStyleSheet(
                 "QPushButton { background: transparent; border: 1px solid #444;"
@@ -1107,14 +1090,15 @@ class ToolCallCard(QWidget):
             )
             self._body_layout.addWidget(snap_btn)
 
-            # Кнопки: «📂 Открыть» / «🔍 Показать diff» / «↩ Откатить».
+            # Кнопки: «Открыть» / «Показать diff» / «Откатить».
         btn_row = QHBoxLayout()
         btn_row.setContentsMargins(20, 2, 0, 0)
         btn_row.setSpacing(6)
 
         action_css = _action_btn_css(self._dark)
 
-        open_btn = QPushButton("📂 Открыть в редакторе")
+        open_btn = QPushButton("Открыть в редакторе")
+        open_btn.setIcon(action_icon("open"))
         open_btn.setCursor(Qt.CursorShape.PointingHandCursor)
         open_btn.setFocusPolicy(Qt.FocusPolicy.NoFocus)
         open_btn.setStyleSheet(action_css)
@@ -1122,7 +1106,8 @@ class ToolCallCard(QWidget):
         btn_row.addWidget(open_btn)
 
         # [9.8] «Показать diff» — откроет Monaco DiffEditor с original↔modified.
-        diff_btn = QPushButton("🔍 Показать diff")
+        diff_btn = QPushButton("Показать diff")
+        diff_btn.setIcon(action_icon("diff"))
         diff_btn.setCursor(Qt.CursorShape.PointingHandCursor)
         diff_btn.setFocusPolicy(Qt.FocusPolicy.NoFocus)
         diff_btn.setStyleSheet(action_css)
@@ -1130,7 +1115,8 @@ class ToolCallCard(QWidget):
         diff_btn.clicked.connect(lambda _checked=False: self._on_show_diff_clicked())
         btn_row.addWidget(diff_btn)
 
-        revert_btn = QPushButton("↩ Откатить")
+        revert_btn = QPushButton("Откатить")
+        revert_btn.setIcon(action_icon("undo"))
         revert_btn.setToolTip("Восстановить исходное содержимое файла (запись была уже сделана)")
         revert_btn.setCursor(Qt.CursorShape.PointingHandCursor)
         revert_btn.setFocusPolicy(Qt.FocusPolicy.NoFocus)
@@ -1308,7 +1294,7 @@ class ChatMessageItem(QWidget):
         # неподтверждённые утверждения. Скрыт до явного `mark_unverified()`.
         self._verification_badge: QLabel | None = None
         if is_assistant:
-            badge = QLabel("⚠️ Требует проверки")
+            badge = QLabel("Требует проверки")
             badge.setToolTip(
                 "В ответе есть утверждения, которые не удалось подтвердить "
                 "контекстом проекта (verifier)."

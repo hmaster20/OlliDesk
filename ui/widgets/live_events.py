@@ -6,7 +6,7 @@
 (sender и receiver — один QObject, но thread() — GUI; emit из worker'а).
 
 `LiveEventsPanel` — сворачиваемый QTextBrowser под `status_label`.
-Свёрнут по умолчанию — видна строка «📡 События · N · последнее: …».
+Свёрнут по умолчанию — видна строка «События · N · последнее: …».
 Развёрнут — фиксированная высота 200 px, авто-скролл, чекбокс
 «Только важное» (level ≥ WARNING + `tool.error` + `slm.failed`).
 
@@ -386,16 +386,16 @@ class LiveEventsPanel(QWidget):
             return label, color
 
         if kind == EventKind.TOOL_STARTED.value:
-            return f"🔧 {payload.get('name', '?')}({payload.get('args_hash', '')})", _C.tool
+            return f"[tool] {payload.get('name', '?')}({payload.get('args_hash', '')})", _C.tool
         if kind == EventKind.TOOL_FINISHED.value:
-            ok = "✓" if not payload.get("is_error") else "✗"
+            ok = "ok" if not payload.get("is_error") else "err"
             dur = payload.get("duration_ms", 0)
             return f"   {ok} {payload.get('name', '?')} ({dur} ms)", _C.tool
         if kind == EventKind.TOOL_ERROR.value:
-            return f"   ✗ ошибка: {payload.get('name', '?')}", _C.danger
+            return f"   [err] ошибка: {payload.get('name', '?')}", _C.danger
 
         if kind == EventKind.RAG_SEARCH_STARTED.value:
-            return f"🔍 RAG: «{payload.get('query', '')}»", _C.rag
+            return f"[rag] RAG: «{payload.get('query', '')}»", _C.rag
         if kind == EventKind.RAG_SEARCH_FOUND.value:
             dur = payload.get("duration_ms", 0)
             return f"   ↳ {payload.get('n_results', 0)} чанков ({dur} ms)", _C.rag
@@ -403,36 +403,36 @@ class LiveEventsPanel(QWidget):
             return f"   ↳ пусто ({payload.get('duration_ms', 0)} ms)", _C.rag
 
         if kind == EventKind.SLM_LOADING.value:
-            return f"⏳ SLM: {payload.get('model_id', '?')}", _C.slm
+            return f"[slm] SLM: {payload.get('model_id', '?')}", _C.slm
         if kind == EventKind.SLM_LOADED.value:
-            return f"✅ SLM загружена ({payload.get('load_ms', 0)} ms)", _C.slm
+            return f"SLM загружена ({payload.get('load_ms', 0)} ms)", _C.slm
         if kind == EventKind.SLM_FAILED.value:
-            return f"❌ SLM: {payload.get('error', '')[:80]}", _C.danger
+            return f"SLM ошибка: {payload.get('error', '')[:80]}", _C.danger
 
         if kind == EventKind.INDEX_STARTED.value:
-            return f"📁 Индексация: {payload.get('total_files', 0)} файлов", _C.other
+            return f"Индексация: {payload.get('total_files', 0)} файлов", _C.other
         if kind == EventKind.INDEX_FINISHED.value:
             dur = payload.get("duration_ms", 0)
-            return f"✅ Индексация завершена ({dur} ms)", _C.other
+            return f"Индексация завершена ({dur} ms)", _C.other
 
         if kind == EventKind.LLM_REQUEST_SENT.value:
-            return f"🧠 → {payload.get('model', '?')}", _C.other
+            return f"[llm] -> {payload.get('model', '?')}", _C.other
         if kind == EventKind.LLM_FIRST_TOKEN.value:
-            return f"⚡ TTFT: {payload.get('ttft_ms', 0)} ms", _C.other
+            return f"[perf] TTFT: {payload.get('ttft_ms', 0)} ms", _C.other
         if kind == EventKind.LLM_GENERATION_DONE.value:
             tps = payload.get("tokens_per_sec", 0)
-            return f"✅ Готово ({tps:.1f} tok/s)", _C.other
+            return f"Готово ({tps:.1f} tok/s)", _C.other
 
         # --- 2.5 + 2.10: бюджет и завершение агента ---
         if kind == EventKind.BUDGET_WARNING.value:
             return (
-                f"⚠️ Бюджет: {payload.get('iterations', 0)}/{payload.get('iterations_limit', 0)} ит., "
+                f"[budget] Бюджет: {payload.get('iterations', 0)}/{payload.get('iterations_limit', 0)} ит., "
                 f"{payload.get('tokens', 0)}/{payload.get('tokens_limit', 0)} tok, "
                 f"{payload.get('time_s', 0):.0f}с"
             ), _C.warning
         if kind == EventKind.BUDGET_EXCEEDED.value:
             return (
-                f"⛔ Бюджет исчерпан: {payload.get('iterations', 0)} ит., "
+                f"Бюджет исчерпан: {payload.get('iterations', 0)} ит., "
                 f"{payload.get('tokens', 0)} tok, {payload.get('time_s', 0):.0f}с"
             ), _C.danger
         if kind == EventKind.AGENT_FINISHED.value:
@@ -440,10 +440,10 @@ class LiveEventsPanel(QWidget):
             iterations = payload.get("iterations", 0)
             elapsed = payload.get("elapsed_s", 0.0)
             icon = {
-                "stop": "✅",
-                "length": "✂️",
-                "budget.exceeded": "⛔",
-                "user_cancel": "⏹",
+                "stop": "ok",
+                "length": "обрезано",
+                "budget.exceeded": "бюджет",
+                "user_cancel": "стоп",
             }.get(reason, "•")
             color = {
                 "stop": _C.other,
@@ -456,28 +456,28 @@ class LiveEventsPanel(QWidget):
         if kind == EventKind.MEMORY_RECALLED.value:
             n = payload.get("n_results", 0)
             q = str(payload.get("query", ""))[:80]
-            return f"🧠 Память: {n} рефлексий по «{q}»", _C.other
+            return f"[mem] Память: {n} рефлексий по «{q}»", _C.other
         if kind == EventKind.MEMORY_REMEMBERED.value:
             task = payload.get("task_type", "?")
             outcome = payload.get("outcome", "?")
             mid = payload.get("id", "?")
-            return f"🧠 Память: записано #{mid} ({task}/{outcome})", _C.other
+            return f"[mem] Память: записано #{mid} ({task}/{outcome})", _C.other
 
         if kind == EventKind.POLICY_OVERRIDE.value:
             tool = payload.get("tool", "?")
             policy = payload.get("policy", "?")
             scope = payload.get("scope", "?")
-            return f"🔒 {tool}: {policy} ({scope})", _C.other
+            return f"[policy] {tool}: {policy} ({scope})", _C.other
 
         if kind == EventKind.SEARCH_PROVIDER_USED.value:
             provider = payload.get("provider", "?")
             n = payload.get("n_results", 0)
             dur = payload.get("duration_ms", 0)
-            return f"🔍 search via {provider} ({n} результатов, {dur} ms)", _C.other
+            return f"[search] search via {provider} ({n} результатов, {dur} ms)", _C.other
         if kind == EventKind.SEARCH_CHAIN_EXHAUSTED.value:
             attempted = payload.get("attempted") or []
             return (
-                f"🔍 search: все провайдеры упали ({', '.join(str(a) for a in attempted)})",
+                f"[search] search: все провайдеры упали ({', '.join(str(a) for a in attempted)})",
                 _C.danger,
             )
 
@@ -485,52 +485,52 @@ class LiveEventsPanel(QWidget):
         if kind == EventKind.INBOX_ENQUEUED.value:
             iid = str(payload.get("id", ""))[:8]
             mode = payload.get("mode", "?")
-            return f"📥 inbox.enqueued: {iid}… ({mode})", _C.other
+            return f"[inbox] enqueued: {iid}… ({mode})", _C.other
         if kind == EventKind.INBOX_DELIVERED.value:
             iid = str(payload.get("id", ""))[:8]
-            return f"📥 inbox.delivered: {iid}…", _C.ok
+            return f"[inbox] delivered: {iid}…", _C.ok
         if kind == EventKind.INBOX_FAILED.value:
             iid = str(payload.get("id", ""))[:8]
             err = str(payload.get("error", ""))[:80]
-            return f"📥 inbox.failed: {iid}… — {err}", _C.danger
+            return f"[inbox] failed: {iid}… — {err}", _C.danger
 
         # 9.3.1: HF search.
         if kind == EventKind.HF_SEARCH_STARTED.value:
             q = str(payload.get("query", ""))[:60]
             f = payload.get("filter", "?")
-            return f"🔎 hf.search: {q!r} (filter={f})", _C.other
+            return f"[hf] hf.search: {q!r} (filter={f})", _C.other
         if kind == EventKind.HF_SEARCH_FOUND.value:
             n = payload.get("n_results", 0)
             dur = payload.get("duration_ms", 0)
-            return f"🔎 hf.search: {n} моделей ({dur} ms)", _C.ok
+            return f"[hf] hf.search: {n} моделей ({dur} ms)", _C.ok
         if kind == EventKind.HF_SEARCH_EMPTY.value:
             dur = payload.get("duration_ms", 0)
-            return f"🔎 hf.search: пусто ({dur} ms)", _C.warning
+            return f"[hf] hf.search: пусто ({dur} ms)", _C.warning
         if kind == EventKind.HF_SEARCH_ERROR.value:
             err = str(payload.get("error", ""))[:120]
-            return f"🔎 hf.search: {err}", _C.danger
+            return f"[hf] hf.search: {err}", _C.danger
 
         # 9.4: git.
         if kind == EventKind.GIT_BRANCH_CHANGED.value:
             branch = payload.get("branch", "?")
             h = payload.get("hash", "")
-            return f"🌿 git: {branch}@{h}", _C.other
+            return f"git: {branch}@{h}", _C.other
         if kind == EventKind.GIT_COMMIT_CREATED.value:
             branch = payload.get("branch", "?")
             h = payload.get("commit_hash", "?")
             n = len(payload.get("files") or [])
-            return f"✅ git commit: {branch}@{h} ({n} файл(ов))", _C.ok
+            return f"git commit: {branch}@{h} ({n} файл(ов))", _C.ok
 
         # 9.10: permissions.
         if kind == EventKind.PERMISSIONS_OVERRIDDEN.value:
             tool = payload.get("tool", "?")
             policy = payload.get("policy", "?")
             scope = payload.get("scope", "?")
-            return f"🔓 permissions: {tool} = {policy} ({scope})", _C.info
+            return f"[policy] permissions: {tool} = {policy} ({scope})", _C.info
         if kind == EventKind.PERMISSIONS_RESET.value:
             tools = payload.get("tools") or []
             n = len(tools) if isinstance(tools, list) else 0
-            return f"🔒 permissions: сброшено {n} override(ов)", _C.other
+            return f"[policy] permissions: сброшено {n} override(ов)", _C.other
 
         # 9.7: медиа.
         if kind == EventKind.MEDIA_EXTRACTED.value:
@@ -538,35 +538,35 @@ class LiveEventsPanel(QWidget):
             k = payload.get("kind", "?")
             n = payload.get("chars", 0)
             cached = " (кэш)" if payload.get("cached") else ""
-            return f"📎 media: {p} — {k}, {n} симв.{cached}", _C.other
+            return f"[media] media: {p} — {k}, {n} симв.{cached}", _C.other
         if kind == EventKind.MEDIA_ERROR.value:
             p = str(payload.get("path", "")).rsplit("/", 1)[-1]
             err = str(payload.get("error", ""))[:100]
-            return f"📎 media: {p} — {err}", _C.danger
+            return f"[media] media: {p} — {err}", _C.danger
 
         if kind == EventKind.MCP_CONNECTED.value:
             name = payload.get("server_name", "?")
             n = payload.get("n_tools", 0)
-            return f"🔌 MCP: {name} ({n} tools)", _C.other
+            return f"[mcp] MCP: {name} ({n} tools)", _C.other
         if kind == EventKind.MCP_DISCONNECTED.value:
             name = payload.get("server_name", "?")
-            return f"🔌 MCP: {name} отключён", _C.other
+            return f"[mcp] MCP: {name} отключён", _C.other
         if kind == EventKind.MCP_TOOL_CALLED.value:
             name = payload.get("server_name", "?")
             tool = payload.get("tool_name", "?")
             dur = payload.get("duration_ms", 0)
-            mark = "✗" if payload.get("is_error", False) else "✓"
-            return f"🔌 {name}/{tool} {mark} ({dur} ms)", _C.other
+            mark = "err" if payload.get("is_error", False) else "ok"
+            return f"[mcp] {name}/{tool} {mark} ({dur} ms)", _C.other
         if kind == EventKind.MCP_ERROR.value:
             name = payload.get("server_name", "?")
             err = str(payload.get("error", ""))[:120]
-            return f"🔌 MCP {name}: {err}", _C.danger
+            return f"[mcp] MCP {name}: {err}", _C.danger
 
         if kind == EventKind.ORCHESTRATOR_EVENT.value:
             sub = str(payload.get("kind") or "?")
             data = payload.get("data") or {}
             short = ", ".join(f"{k}={v}" for k, v in list(data.items())[:3])
-            return f"🎼 {sub}: {short}", _C.other
+            return f"[orchestrator] {sub}: {short}", _C.other
 
         if kind == EventKind.BROWSER_ACTION.value:
             action = payload.get("action", "?")
@@ -576,7 +576,7 @@ class LiveEventsPanel(QWidget):
                 extra = f" {str(payload['url'])[:80]}"
             elif "selector" in payload:
                 extra = f" {str(payload['selector'])[:60]}"
-            return f"🌐 browser.{action}{extra} ({mode})", _C.other
+            return f"[browser] browser.{action}{extra} ({mode})", _C.other
 
         return f"{kind}: {payload}", _C.other
 
@@ -591,7 +591,7 @@ class LiveEventsPanel(QWidget):
         elif self._max_severity == "WARNING":
             color = _C.warning
 
-        parts = [f'<span style="color:{color}; font-weight:600;">📡 События</span>']
+        parts = [f'<span style="color:{color}; font-weight:600;">События</span>']
         if self._count:
             parts.append(f'<span style="color:{color};">· {self._count}</span>')
 
