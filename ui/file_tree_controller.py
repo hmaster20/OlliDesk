@@ -242,7 +242,9 @@ class FileTreeController(QObject):
             QMessageBox.critical(self.tree, "Ошибка", f"Не удалось создать файл:\n{e}")
             return
         self._git_delegate.refresh()
-        QTimer.singleShot(200, self._open_new_path, str(new_path))
+        # PySide6-обёртка не поддерживает extra-args, как C++. Захватываем
+        # путь через default-аргумент лямбды.
+        QTimer.singleShot(200, lambda p=str(new_path): self._open_new_path(p))
 
     def _open_new_path(self, path: str) -> None:
         self.reload()
@@ -440,6 +442,8 @@ class FileTreeController(QObject):
         if self._file_system_model is None:
             return
         index = self.tree.indexAt(pos)
+        # Явная аннотация: ветки дают Path и Path | None соответственно.
+        target_path: Path | None
         if index.isValid():
             self.tree.setCurrentIndex(index)
             target_path = Path(self._file_system_model.filePath(index))
@@ -454,55 +458,55 @@ class FileTreeController(QObject):
         menu = QMenu(self.tree)
 
         if is_file:
-            act_open = menu.addAction("📂 Открыть")
+            act_open = menu.addAction("Открыть")
             act_open.triggered.connect(lambda: self.file_open_requested.emit(str(target_path)))
-            act_reveal = menu.addAction("📁 Открыть расположение")
+            act_reveal = menu.addAction("Открыть расположение")
             act_reveal.triggered.connect(lambda: self._reveal_in_explorer(target_path))
 
             # [9.8.3] Diff с HEAD.
-            act_diff = menu.addAction("🔍 Показать diff с HEAD")
+            act_diff = menu.addAction("Показать diff с HEAD")
             act_diff.triggered.connect(
                 lambda _checked=False, p=str(target_path): self.file_diff_requested.emit(p)
             )
             menu.addSeparator()
 
-        act_new_file = menu.addAction("📄 Новый файл")
+        act_new_file = menu.addAction("Новый файл")
         act_new_file.setShortcut("Ctrl+N")
         act_new_file.triggered.connect(self._tree_new_file)
 
-        act_new_folder = menu.addAction("📁 Новая папка")
+        act_new_folder = menu.addAction("Новая папка")
         act_new_folder.setShortcut("Ctrl+Shift+N")
         act_new_folder.triggered.connect(self._tree_new_folder)
 
         menu.addSeparator()
 
-        act_copy = menu.addAction("📋 Копировать")
+        act_copy = menu.addAction("Копировать")
         act_copy.setShortcut("Ctrl+C")
         act_copy.setEnabled(is_file or is_dir)
         act_copy.triggered.connect(self._tree_copy)
 
-        act_cut = menu.addAction("✂ Вырезать")
+        act_cut = menu.addAction("Вырезать")
         act_cut.setShortcut("Ctrl+X")
         act_cut.setEnabled(is_file or is_dir)
         act_cut.triggered.connect(self._tree_cut)
 
-        act_paste = menu.addAction("📥 Вставить")
+        act_paste = menu.addAction("Вставить")
         act_paste.setShortcut("Ctrl+V")
         act_paste.setEnabled(bool(self._fs_clipboard["paths"]) and is_dir)
         act_paste.triggered.connect(self._tree_paste)
 
         if is_file or is_dir:
             menu.addSeparator()
-            act_rename = menu.addAction("✏ Переименовать")
+            act_rename = menu.addAction("Переименовать")
             act_rename.setShortcut("F2")
             act_rename.triggered.connect(self._tree_rename)
-            act_delete = menu.addAction("🗑 Удалить")
+            act_delete = menu.addAction("Удалить")
             act_delete.setShortcut("Delete")
             act_delete.triggered.connect(self._tree_delete)
 
         menu.addSeparator()
 
-        act_refresh = menu.addAction("🔄 Обновить")
+        act_refresh = menu.addAction("Обновить")
         act_refresh.setShortcut("Ctrl+R")
         act_refresh.triggered.connect(self._tree_refresh)
 

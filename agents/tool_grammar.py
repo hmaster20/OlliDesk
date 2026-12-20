@@ -47,11 +47,12 @@ def looks_like_ascii_junk(text: str) -> bool:
 def parse_tool_call(
     text: str,
     tools: list[Any] | None = None,
+    dialect: str = "",
 ) -> ToolCall | None:
     """Извлекает первый tool-call из текста ответа модели."""
     if not text:
         return None
-    calls = extract_tool_calls(text, tools)
+    calls = extract_tool_calls(text, tools, dialect=dialect)
     if calls:
         logger.debug(f"tool_grammar: извлечено tool_calls={len(calls)}")
     return calls[0] if calls else None

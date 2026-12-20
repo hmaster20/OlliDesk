@@ -116,7 +116,8 @@ class TestCompactHistory:
             messages.append(_assistant("готово"))
         total_before = len(messages)
 
-        out = compact_history(messages, num_ctx=4096)
+        # [4.2] Защищаем горячее окно — последний tool-результат не трогается.
+        out = compact_history(messages, num_ctx=4096, hot_window_tokens=800)
 
         assert out[0].role == "system"
         # Часть старых tool-результатов опустошена.
@@ -138,7 +139,7 @@ class _RecordingClient:
     def is_cancelled(self) -> bool:
         return False
 
-    async def chat(self, model, messages, tools=None, stream=True):
+    async def chat(self, model, messages, tools=None, stream=True, **kwargs):
         self.seen = messages
         yield ChatChunk(content="ok", done=True)
 

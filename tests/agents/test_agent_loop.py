@@ -2,12 +2,13 @@
 
 from typing import cast
 
-from agents.agent_loop import AgentContext, AgentLoop, _build_system_prompt
+from agents.agent_loop import AgentContext, AgentLoop, SoftBudget, _build_system_prompt
 from agents.base import LLMBackend
 from agents.ollama_client import ChatChunk, ToolCall
 from agents.tool_registry import ToolRegistry, ToolResult
 from core.config import AgentMode, ToolPolicy
 from core.context_budget import system_prompt_char_budget
+from core.policy import EffectivePolicy
 
 
 class _FakeClient:
@@ -20,7 +21,7 @@ class _FakeClient:
     def is_cancelled(self) -> bool:
         return False
 
-    async def chat(self, model, messages, tools=None, stream=True):
+    async def chat(self, model, messages, tools=None, stream=True, **kwargs):
         self.calls += 1
         if self.calls == 1:
             yield ChatChunk(
@@ -37,6 +38,9 @@ class _FakeRegistry:
 
     def get_policy(self, name):
         return ToolPolicy.AUTO
+
+    def get_effective_policy(self, name, **kwargs):
+        return EffectivePolicy(policy=self.get_policy(name), allowed=True, reason="test")
 
     def get_description(self, name):
         return "описание"
@@ -72,6 +76,7 @@ class TestAgentLoopCallbacks:
             on_tool_request=_approve,
             max_iterations=3,
             on_status=on_status,
+            soft_budget=SoftBudget(iterations=3),
         )
 
         assert result == "Готово"
@@ -124,7 +129,7 @@ class _LoopingClient:
     def is_cancelled(self) -> bool:
         return False
 
-    async def chat(self, model, messages, tools=None, stream=True):
+    async def chat(self, model, messages, tools=None, stream=True, **kwargs):
         self.calls += 1
         yield ChatChunk(
             tool_calls=[ToolCall(id=f"c{self.calls}", name="read_file", arguments={"path": "a.txt"})],
@@ -179,7 +184,7 @@ class _FakeHallucinationClient:
     def is_cancelled(self):
         return False
 
-    async def chat(self, model, messages, tools=None, stream=True):
+    async def chat(self, model, messages, tools=None, stream=True, **kwargs):
         self.calls += 1
         self.seen.append(list(messages))
         if self.calls == 1:
@@ -201,7 +206,7 @@ class _FakePlainClient:
     def is_cancelled(self):
         return False
 
-    async def chat(self, model, messages, tools=None, stream=True):
+    async def chat(self, model, messages, tools=None, stream=True, **kwargs):
         self.calls += 1
         yield ChatChunk(content="Привет! Чем помочь?", done=True)
 
@@ -216,7 +221,7 @@ class _FakeAlwaysTraceClient:
     def is_cancelled(self):
         return False
 
-    async def chat(self, model, messages, tools=None, stream=True):
+    async def chat(self, model, messages, tools=None, stream=True, **kwargs):
         self.calls += 1
         yield ChatChunk(content="## Action\nосмотреть проект", done=True)
 

@@ -239,6 +239,8 @@ def _ts_generic(
                     file=rec.path,
                     line=node.start_point[0] + 1,
                     signature=sig,
+                    # [11.3] Границы символа для LSP call-graph.
+                    metadata={"end_line": node.end_point[0] + 1},
                 )
             )
         for ch in node.children:

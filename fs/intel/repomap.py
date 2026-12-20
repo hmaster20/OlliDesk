@@ -150,7 +150,9 @@ def _render_l1(
             continue
         lines.append(f"{d}/")
         for _, s in items[:l1_k]:
-            lines.append(f"  {s.kind} {s.qualified_name}  ({f.path.split('/')[-1]}:{s.line})")
+            complexity = (s.metadata or {}).get("complexity")
+            cc = f" [CC={complexity}]" if isinstance(complexity, int) and complexity >= 10 else ""
+            lines.append(f"  {s.kind} {s.qualified_name}{cc}  ({s.file.split('/')[-1]}:{s.line})")
     return "\n".join(lines)
 
 

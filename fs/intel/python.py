@@ -62,6 +62,9 @@ def parse_python_file(
                     metadata={
                         "bases": bases,
                         "methods": [m.name for m in node.body if isinstance(m, ast.FunctionDef)],
+                        # [11.3] Границы символа для LSP call-graph: по ним
+                        # определяется вызывающая функция по позиции ссылки.
+                        "end_line": node.end_lineno or node.lineno,
                     },
                 )
             )
@@ -75,7 +78,14 @@ def parse_python_file(
                     line=node.lineno,
                     signature=("async " if isinstance(node, ast.AsyncFunctionDef) else "")
                     + f"def {node.name}(...)",
-                    metadata={"decorators": [_unparse(d) for d in node.decorator_list]},
+                    metadata={
+                        "decorators": [_unparse(d) for d in node.decorator_list],
+                        # [11.3] Цикломатическая сложность: LLM видит «горячие»
+                        # функции без чтения тела.
+                        "complexity": cyclomatic_complexity(node),
+                        # [11.3] Границы символа для LSP call-graph.
+                        "end_line": node.end_lineno or node.lineno,
+                    },
                 )
             )
     # Доменные флаги по всему файлу.
@@ -97,6 +107,69 @@ def parse_python_file(
         meta["flags"].append("test")
     domain = _domain_piece(src, rec, module_doc=module_doc, imports=imports, flags=meta["flags"])
     return syms, domain
+
+
+_DECISION_NODES: tuple[type[ast.AST], ...] = (
+    ast.If,
+    ast.For,
+    ast.AsyncFor,
+    ast.While,
+    ast.ExceptHandler,
+    ast.IfExp,
+    ast.Assert,
+    ast.ListComp,
+    ast.SetComp,
+    ast.DictComp,
+    ast.GeneratorExp,
+)
+
+
+class _ComplexityVisitor(ast.NodeVisitor):
+    """Считает цикломатическую сложность, не заходя во вложенные функции/классы.
+
+    Вложенная функция — отдельная единица сложности, её решения не должны
+    раздувать CC внешней функции.
+    """
+
+    def __init__(self) -> None:
+        self.score = 1
+
+    def visit_FunctionDef(self, node: ast.FunctionDef) -> None:  # noqa: N802 — API ast
+        return
+
+    def visit_AsyncFunctionDef(self, node: ast.AsyncFunctionDef) -> None:  # noqa: N802 — API ast
+        return
+
+    def visit_ClassDef(self, node: ast.ClassDef) -> None:  # noqa: N802 — API ast
+        return
+
+    def visit_Lambda(self, node: ast.Lambda) -> None:  # noqa: N802 — API ast
+        return
+
+    def generic_visit(self, node: ast.AST) -> None:
+        if isinstance(node, _DECISION_NODES):
+            self.score += 1
+        elif isinstance(node, ast.BoolOp):
+            # `a and b` / `a or b` — каждое дополнительное условие ветвит поток.
+            self.score += max(1, len(node.values) - 1)
+        elif isinstance(node, ast.Match):
+            self.score += max(1, len(node.cases) - 1)
+        super().generic_visit(node)
+
+
+def cyclomatic_complexity(node: ast.AST) -> int:
+    """[11.3] Цикломатическая сложность AST-узла (минимум 1).
+
+    В отличие от `radon`, не тянет внешнюю зависимость и считает только
+    тела функций (вложенные def/class/lambda пропускаются).
+    """
+    visitor = _ComplexityVisitor()
+    if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+        for child in node.body:
+            visitor.visit(child)
+    else:
+        visitor.visit(node)
+    return visitor.score
 
 
 def _collect_imports(tree: ast.AST) -> list[str]:

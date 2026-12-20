@@ -36,7 +36,7 @@ class TestProfileConfig:
     def test_research_excludes_write(self) -> None:
         research = get_profile_by_id(default_profiles(), "research")
         assert research is not None
-        assert research.agent_mode == "plan"
+        assert research.agent_mode == "agent"
         assert research.tool_policies.write_file == "excluded"
         assert research.tool_policies.run_shell_command == "excluded"
         assert research.tool_policies.web_search == "auto"
@@ -60,7 +60,7 @@ class TestProfileConfig:
 
     def test_tool_policies_validation(self) -> None:
         with pytest.raises(ValueError, match="literal_error|Input should be"):
-            ProfileToolPolicies(write_file="invalid")  # type: ignore[arg-type]
+            ProfileToolPolicies(write_file="invalid")
 
 
 class TestAppConfigProfiles:
@@ -92,7 +92,7 @@ class TestAppConfigProfiles:
             id="my-profile",
             name="Мой профиль",
             builtin=False,
-            agent_mode="plan",
+            agent_mode="plan",  # legacy → нормализуется в agent (12.3)
         )
         cfg = AppConfig(
             default_model="m",

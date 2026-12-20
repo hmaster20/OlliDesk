@@ -13,10 +13,16 @@
 
 from __future__ import annotations
 
+from typing import TYPE_CHECKING
+
+if TYPE_CHECKING:
+    from ui.chat.threads import _BenchmarkThread
+
 from loguru import logger
 from PySide6.QtCore import Qt, Slot
 from PySide6.QtWidgets import (
     QCheckBox,
+    QComboBox,
     QDialog,
     QFileDialog,
     QHBoxLayout,
@@ -41,6 +47,7 @@ from agents.benchmark import (
     to_markdown,
 )
 from core.config import AppConfig
+from ui.task_manager import TaskManager
 
 
 class BenchmarkDialog(QDialog):
@@ -49,8 +56,10 @@ class BenchmarkDialog(QDialog):
     def __init__(self, config: AppConfig, parent: QWidget | None = None):
         super().__init__(parent)
         self._config = config
-        self._thread = None
+        # QThread из ui.chat.threads; в _on_start импортируется в рантайме.
+        self._thread: _BenchmarkThread | None = None
         self._last_result: BenchmarkResult | None = None
+        ...
         self._model_checkboxes: dict[str, QCheckBox] = {}
         self._model_specs: dict[str, dict] = {}
 
@@ -132,6 +141,43 @@ class BenchmarkDialog(QDialog):
         settings_row.addWidget(self.repeats_spin)
         settings_row.addStretch()
         layout.addLayout(settings_row)
+
+        # --- Параметры рантайма (4.7.B: сравнивать кванты, а не режимы) ---
+        runtime_row = QHBoxLayout()
+        runtime_row.addWidget(QLabel("Окно n_ctx:"))
+        self.n_ctx_spin = QSpinBox()
+        self.n_ctx_spin.setRange(2048, 131072)
+        self.n_ctx_spin.setSingleStep(4096)
+        self.n_ctx_spin.setValue(8192)
+        self.n_ctx_spin.setToolTip(
+            "SLM: верхняя граница target_n_ctx; Ollama: num_ctx. Для сетки "
+            "прогонов меняйте 8k/16k/32k/64k."
+        )
+        runtime_row.addWidget(self.n_ctx_spin)
+
+        runtime_row.addWidget(QLabel("SLM-устройство:"))
+        self.device_combo = QComboBox()
+        self.device_combo.addItem("Авто", None)
+        self.device_combo.addItem("CPU (лейн пула)", "CPU")
+        self.device_combo.addItem("GPU", "GPU")
+        self.device_combo.setToolTip(
+            "Фиксирует раскладку как в рабочем пуле: CPU-лейн или GPU. "
+            "«Авто» — обычный slm_optimizer.optimize()."
+        )
+        runtime_row.addWidget(self.device_combo)
+
+        runtime_row.addWidget(QLabel("KV-кэш:"))
+        self.kv_combo = QComboBox()
+        self.kv_combo.addItem("Авто", None)
+        self.kv_combo.addItem("f16", "f16")
+        self.kv_combo.addItem("q8_0", "q8_0")
+        self.kv_combo.setToolTip(
+            "A/B квантизации KV-кэша. q8_0 включает Flash Attention; "
+            "на CPU останется f16."
+        )
+        runtime_row.addWidget(self.kv_combo)
+        runtime_row.addStretch()
+        layout.addLayout(runtime_row)
 
         # --- Прогресс и статус ---
         self.progress_bar = QProgressBar()
@@ -216,24 +262,25 @@ class BenchmarkDialog(QDialog):
 
             cfg = load_config()
             found = 0
-            for info in cfg.slm.get_chat_models():
-                if not is_model_installed(info.file):
+            for slm_info in cfg.slm.get_chat_models():
+                if not is_model_installed(slm_info.file, repo_id=slm_info.repo):
                     continue
-                path = get_model_path(info.file)
+                path = get_model_path(slm_info.file, repo_id=slm_info.repo)
                 if path is None:
                     continue
                 spec = {
-                    "id": info.id,
-                    "name": info.display_name,
+                    "id": slm_info.id,
+                    "name": slm_info.display_name,
                     "provider": "slm",
                     "path": str(path),
+                    "is_thinking": slm_info.is_thinking,
                 }
-                self._model_specs[info.id] = spec
-                cb = QCheckBox(f"🖥 {info.display_name}")
-                cb.setToolTip(f"{path.name}\ntier={info.tier}")
+                self._model_specs[slm_info.id] = spec
+                cb = QCheckBox(f"🖥 {slm_info.display_name}")
+                cb.setToolTip(f"{path.name}\ntier={slm_info.tier}")
                 cb.setChecked(True)
                 self.slm_layout.addWidget(cb)
-                self._model_checkboxes[info.id] = cb
+                self._model_checkboxes[slm_info.id] = cb
                 found += 1
             if found == 0:
                 hint = QLabel("(нет установленных SLM-моделей)")
@@ -248,8 +295,8 @@ class BenchmarkDialog(QDialog):
 
             reg = ModelRegistry()
             found = 0
-            for name, info in reg.get_all_models().items():
-                if not info.is_local:
+            for name, ollama_info in reg.get_all_models().items():
+                if not ollama_info.is_local:
                     continue
                 spec = {
                     "id": name,
@@ -308,7 +355,21 @@ class BenchmarkDialog(QDialog):
             QMessageBox.warning(self, "Ошибка", "Выберите хотя бы одну модель для замера.")
             return
 
-        models = [self._model_specs[mid] for mid in selected_ids]
+        # 4.7.B: единые n_ctx/device/kv для всех выбранных моделей — иначе
+        # сравниваются разные режимы размещения, а не кванты/модели.
+        n_ctx = self.n_ctx_spin.value()
+        device = self.device_combo.currentData()
+        kv_cache_type = self.kv_combo.currentData()
+        models: list[dict] = []
+        for mid in selected_ids:
+            spec = dict(self._model_specs[mid])
+            if spec.get("provider") == "slm":
+                spec["target_n_ctx"] = n_ctx
+                spec["device"] = device
+                spec["kv_cache_type"] = kv_cache_type
+            else:
+                spec["n_ctx"] = n_ctx
+            models.append(spec)
 
         if self.use_standard_prompts.isChecked():
             prompts = list(BENCHMARK_PROMPTS)
@@ -339,7 +400,8 @@ class BenchmarkDialog(QDialog):
         self._thread.progress.connect(self._on_progress)
         self._thread.finished.connect(self._on_finished)
         self._thread.error.connect(self._on_error)
-        self._thread.start()
+        # 2.3: benchmark грузит Llama() — монопольно, по одному.
+        TaskManager.instance().submit(self._thread, key="benchmark", exclusive=True)
 
     @Slot(str)
     def _on_progress(self, message: str) -> None:

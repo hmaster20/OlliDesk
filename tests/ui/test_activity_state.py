@@ -11,12 +11,12 @@ import pytest
 
 # Копия словарей из ChatPanel (без импорта, чтобы не тянуть Qt).
 _ICONS = {
-    "idle": "💤",
-    "thinking": "🤔",
-    "tool": "🔧",
-    "streaming": "✍️",
-    "error": "❌",
-    "cancelled": "⏹",
+    "idle": "готов",
+    "thinking": "думает",
+    "tool": "инструмент",
+    "streaming": "стрим",
+    "error": "ошибка",
+    "cancelled": "стоп",
 }
 _LABELS = {
     "idle": "Готов к работе",
@@ -51,19 +51,19 @@ class TestActivityMessageFormat:
         return f"{icon} {label} {detail}".strip() if detail else f"{icon} {label}"
 
     def test_idle(self) -> None:
-        assert self._format("idle") == "💤 Готов к работе"
+        assert self._format("idle") == "готов Готов к работе"
 
     def test_thinking_with_detail(self) -> None:
-        assert self._format("thinking", "поиск") == "🤔 Думает… поиск"
+        assert self._format("thinking", "поиск") == "думает Думает… поиск"
 
     def test_streaming(self) -> None:
-        assert self._format("streaming") == "✍️ Печатает…"
+        assert self._format("streaming") == "стрим Печатает…"
 
     def test_tool_with_name(self) -> None:
-        assert self._format("tool", "read_file") == "🔧 Выполняет инструмент… read_file"
+        assert self._format("tool", "read_file") == "инструмент Выполняет инструмент… read_file"
 
     def test_error_with_detail(self) -> None:
-        assert self._format("error", "timeout") == "❌ Ошибка timeout"
+        assert self._format("error", "timeout") == "ошибка Ошибка timeout"
 
     def test_unknown_state(self) -> None:
         assert self._format("unknown") == "● unknown"
@@ -71,7 +71,7 @@ class TestActivityMessageFormat:
     def test_empty_detail_no_trailing_space(self) -> None:
         # Никаких висячих пробелов. Проверяем и текст, и отсутствие хвоста.
         result = self._format("idle", "")
-        assert result == "💤 Готов к работе", repr(result)
+        assert result == "готов Готов к работе", repr(result)
         assert not result.endswith(" "), repr(result)
 
 

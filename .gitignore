@@ -43,3 +43,4 @@ Model.md
 mypy-report.txt
 coverage.xml
 .coverage
+unused

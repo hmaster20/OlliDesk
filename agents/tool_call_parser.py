@@ -56,20 +56,35 @@ def schema_param_names(tools: list[Any] | None) -> dict[str, list[str]]:
     return result
 
 
-def extract_tool_calls(text: str, tools: list[Any] | None = None) -> list[ToolCall]:
+def extract_tool_calls(
+    text: str,
+    tools: list[Any] | None = None,
+    dialect: str = "",
+) -> list[ToolCall]:
     """Извлекает вызовы инструментов из текстового ответа модели.
 
-    Сначала пробует JSON-формат, затем — синтаксис вызова функции. Второй
-    разбор включается только при непустом ``tools``: без списка допустимых
-    имён нельзя отличить вызов от простого упоминания функции в тексте.
+    Сначала пробуются нативные диалекты (Qwen3 XML / GLM-4.5 / harmony),
+    затем — JSON-формат и синтаксис вызова функции. Нативные маркеры
+    однозначны, поэтому их можно пробовать даже без подсказки о модели.
+    Второй разбор включается только при непустом ``tools``: без списка
+    допустимых имён нельзя отличить вызов от простого упоминания функции.
 
     Args:
         text: Полный текст ответа модели.
         tools: Схемы доступных инструментов (для позиционных аргументов).
+        dialect: Подсказка о диалекте (``SLMModelInfo.tool_dialect``).
 
     Returns:
         Список найденных вызовов (возможно пустой).
     """
+    from agents.tool_dialects import NATIVE_DIALECTS, extract_dialect_calls
+
+    order = [dialect] if dialect in NATIVE_DIALECTS else list(NATIVE_DIALECTS)
+    for native in order:
+        native_calls = extract_dialect_calls(text, native, tools)
+        if native_calls:
+            return native_calls
+
     params = schema_param_names(tools)
     json_calls = _parse_json_calls(text)
     if params and json_calls:

@@ -1,28 +1,23 @@
-"""Менеджер сессий (9.6.4).
+"""Детали сессии (9.6.4 → 13.4).
 
-Отличия от предыдущей версии:
-  * клик по строке → просмотр содержимого справа (QTextBrowser);
-  * кнопки: «Загрузить», «Удалить», «Экспорт», «Создать проект из сессии»;
-  * «Создать проект из сессии» — диалог выбора папки, копирует
-    `_messages` как `chat_history.md` и создаёт минимальный
-    `.ollidesk/config.yaml` + `AGENTS.md` для «продолжения» в новом проекте.
-
-Экспорт использует `core/chat_export.py` (9.6.3).
+После 12.4 центром управления сессиями стал сайдбар. Диалог остался
+только для чтения истории: клик по строке → preview справа, «Открыть чат»
+передаёт выбор наружу. Экспорт и «Создать каталог из сессии» вынесены
+в `ui/session_actions.py` и доступны из контекстного меню сайдбара —
+без дублирования операций.
 """
 
 from __future__ import annotations
 
-from pathlib import Path
+from typing import Any
 
 from loguru import logger
 from PySide6.QtCore import Qt
 from PySide6.QtWidgets import (
     QDialog,
-    QFileDialog,
     QHBoxLayout,
     QHeaderView,
     QLabel,
-    QMessageBox,
     QPushButton,
     QSplitter,
     QTableWidget,
@@ -33,8 +28,8 @@ from PySide6.QtWidgets import (
 )
 
 from agents.ollama_client import ChatMessage
-from core.chat_export import export_to_markdown
 from state.session_store import SessionStore
+from ui.state.async_resource import AsyncResource
 
 
 class SessionManagerDialog(QDialog):
@@ -43,7 +38,13 @@ class SessionManagerDialog(QDialog):
         self.session_store = session_store
         self.chat_panel = chat_panel
         self._current_session_id: str | None = None
-        self.setWindowTitle("Управление сессиями")
+        self._external_load = False
+
+        # [9.11] Ресурс «список сессий». При обновлении (`refresh`)
+        # таблица не мигает: рендерим `latest`, пока идёт refresh.
+        self._sessions_resource: AsyncResource[list[Any]] = AsyncResource()
+
+        self.setWindowTitle("Детали сессии")
         self.resize(1100, 600)
 
         layout = QVBoxLayout(self)
@@ -53,8 +54,8 @@ class SessionManagerDialog(QDialog):
         # --- Слева: таблица сессий ---
         left = QVBoxLayout()
         self.table = QTableWidget()
-        self.table.setColumnCount(4)
-        self.table.setHorizontalHeaderLabels(["ID", "Проект", "Создана", "Обновлена"])
+        self.table.setColumnCount(5)
+        self.table.setHorizontalHeaderLabels(["ID", "Название", "Каталог/группа", "Создана", "Обновлена"])
         self.table.horizontalHeader().setSectionResizeMode(QHeaderView.ResizeMode.Stretch)
         self.table.setEditTriggers(QTableWidget.EditTrigger.NoEditTriggers)
         self.table.setSelectionBehavior(QTableWidget.SelectionBehavior.SelectRows)
@@ -91,27 +92,12 @@ class SessionManagerDialog(QDialog):
 
         # --- Кнопки ---
         btn_layout = QHBoxLayout()
-        self.load_btn = QPushButton("📥 Загрузить")
+        self.load_btn = QPushButton("📥 Открыть чат")
         self.load_btn.clicked.connect(self._load_selected)
-        self.delete_btn = QPushButton("🗑 Удалить")
-        self.delete_btn.clicked.connect(self._delete_selected)
-        self.export_btn = QPushButton("💾 Экспорт…")
-        self.export_btn.clicked.connect(self._export_selected)
-        # [9.6.4] Создать проект из сессии.
-        self.create_project_btn = QPushButton("📁 Создать проект из сессии…")
-        self.create_project_btn.setToolTip(
-            "Создаёт новый проект: копирует чат в AGENTS.md, минимальный "
-            "config.yaml и chat_history.md. Продолжайте с той же историей."
-        )
-        self.create_project_btn.clicked.connect(self._create_project_from_session)
+        btn_layout.addStretch()
         self.close_btn = QPushButton("Закрыть")
         self.close_btn.clicked.connect(self.accept)
-
         btn_layout.addWidget(self.load_btn)
-        btn_layout.addWidget(self.delete_btn)
-        btn_layout.addWidget(self.export_btn)
-        btn_layout.addStretch()
-        btn_layout.addWidget(self.create_project_btn)
         btn_layout.addWidget(self.close_btn)
         layout.addLayout(btn_layout)
 
@@ -122,17 +108,49 @@ class SessionManagerDialog(QDialog):
     # ------------------------------------------------------------------
 
     def _refresh(self) -> None:
-        sessions = self.session_store.list_sessions()
+        """[9.11] Обновляет список сессий через `AsyncResource`.
+
+        При `REFRESHING` таблица сохраняет старые данные до `set_value()`
+        — пользователь не видит «вспышку» пустой таблицы.
+        """
+        self._sessions_resource.begin_load()
+        try:
+            sessions = self.session_store.list_sessions()
+            self._sessions_resource.set_value(list(sessions))
+        except Exception as e:
+            logger.exception("SessionManagerDialog._refresh failed")
+            self._sessions_resource.set_error(e)
+
+        self._render_sessions()
+
+    def _render_sessions(self) -> None:
+        """Guard-рендер (9.11): latest при loaded(), плейсхолдер иначе."""
         self.table.blockSignals(True)
-        self.table.setRowCount(len(sessions))
-        for i, s in enumerate(sessions):
-            self.table.setItem(i, 0, QTableWidgetItem(s.id))
-            self.table.setItem(i, 1, QTableWidgetItem(s.project_path))
-            self.table.setItem(i, 2, QTableWidgetItem(s.created_at.strftime("%Y-%m-%d %H:%M")))
-            self.table.setItem(i, 3, QTableWidgetItem(s.updated_at.strftime("%Y-%m-%d %H:%M")))
-        self.table.blockSignals(False)
-        if self.table.rowCount() > 0:
-            self.table.selectRow(0)
+        try:
+            if self._sessions_resource.loaded():
+                sessions = self._sessions_resource.value_or([])
+                self.table.setRowCount(len(sessions))
+                for i, session in enumerate(sessions):
+                    title = session.title or "(без названия)"
+                    group = session.project_name or session.project_path or "global"
+                    self.table.setItem(i, 0, QTableWidgetItem(session.id))
+                    self.table.setItem(i, 1, QTableWidgetItem(title))
+                    self.table.setItem(i, 2, QTableWidgetItem(group))
+                    self.table.setItem(i, 3, QTableWidgetItem(session.created_at.strftime("%Y-%m-%d %H:%M")))
+                    self.table.setItem(i, 4, QTableWidgetItem(session.updated_at.strftime("%Y-%m-%d %H:%M")))
+                if self.table.rowCount() > 0:
+                    self.table.selectRow(0)
+            elif self._sessions_resource.is_loading_first_time():
+                self.table.setRowCount(1)
+                self.table.setSpan(0, 0, 1, 5)
+                self.table.setItem(0, 0, QTableWidgetItem("Загрузка сессий…"))
+            else:
+                self.table.setRowCount(1)
+                self.table.setSpan(0, 0, 1, 5)
+                err = type(self._sessions_resource.error).__name__ if self._sessions_resource.error else "?"
+                self.table.setItem(0, 0, QTableWidgetItem(f"Ошибка загрузки: {err}"))
+        finally:
+            self.table.blockSignals(False)
 
     def _selected_session_id(self) -> str | None:
         row = self.table.currentRow()
@@ -163,137 +181,15 @@ class SessionManagerDialog(QDialog):
         session_id = self._selected_session_id()
         if session_id is None:
             return
+        self._current_session_id = session_id
+        # Если внешний контроллер управляет переключением (12.1), не трогаем чат здесь.
+        if self._external_load:
+            self.accept()
+            return
         history = self.session_store.get_history(session_id, limit=1000)
         self.chat_panel.set_session_id(session_id)
         self.chat_panel.load_history(history)
         self.accept()
-
-    def _delete_selected(self) -> None:
-        session_id = self._selected_session_id()
-        if session_id is None:
-            return
-        if (
-            QMessageBox.question(self, "Подтверждение", f"Удалить сессию {session_id}?")
-            == QMessageBox.StandardButton.Yes
-        ):
-            self.session_store.delete_session(session_id)
-            self._refresh()
-
-    def _export_selected(self) -> None:
-        """[9.6.3/9.6.4] Экспорт выбранной сессии через общий модуль."""
-        session_id = self._selected_session_id()
-        if session_id is None:
-            return
-        history = self.session_store.get_history(session_id, limit=1000)
-        if not history:
-            QMessageBox.information(self, "Экспорт", "Сессия пуста.")
-            return
-        path, _ = QFileDialog.getSaveFileName(
-            self,
-            "Экспортировать сессию",
-            f"{session_id}.md",
-            "Markdown (*.md);;HTML (*.html);;Text (*.txt)",
-        )
-        if not path:
-            return
-        p = Path(path)
-        try:
-            if p.suffix.lower() == ".md":
-                content = export_to_markdown(
-                    history,
-                    title=f"Сессия {session_id}",
-                )
-            elif p.suffix.lower() == ".html":
-                from core.chat_export import export_to_html
-
-                content = export_to_html(
-                    history,
-                    title=f"Сессия {session_id}",
-                )
-            else:
-                # .txt — старый формат «role: content».
-                parts: list[str] = []
-                for m in history:
-                    parts.append(f"[{m.role.upper()}] {m.content}\n")
-                content = "\n".join(parts)
-            p.write_text(content, encoding="utf-8")
-            QMessageBox.information(self, "Готово", f"Экспорт в {p}")
-        except OSError as e:
-            QMessageBox.critical(self, "Ошибка", f"Не удалось сохранить:\n{e}")
-
-    def _create_project_from_session(self) -> None:
-        """[9.6.4] Создаёт проект из сессии."""
-        session_id = self._selected_session_id()
-        if session_id is None:
-            return
-        history = self.session_store.get_history(session_id, limit=1000)
-        if not history:
-            QMessageBox.information(self, "Создать проект", "Сессия пуста.")
-            return
-
-        folder = QFileDialog.getExistingDirectory(
-            self,
-            "Папка для нового проекта",
-            str(Path.home()),
-        )
-        if not folder:
-            return
-        target = Path(folder)
-        if not target.is_dir():
-            QMessageBox.warning(self, "Ошибка", f"Не папка: {target}")
-            return
-
-        # Проверим, что папка пуста или создаём .ollidesk с нуля.
-        ollidesk = target / ".ollidesk"
-        if ollidesk.exists():
-            reply = QMessageBox.question(
-                self,
-                "Папка не пуста",
-                f"В {target} уже есть .ollidesk. Перезаписать chat_history.md и AGENTS.md?",
-                QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
-            )
-            if reply != QMessageBox.StandardButton.Yes:
-                return
-
-        try:
-            ollidesk.mkdir(parents=True, exist_ok=True)
-
-            # 1. chat_history.md — полный экспорт.
-            history_md = export_to_markdown(
-                history,
-                title="История чата (перенесена из сессии)",
-            )
-            (ollidesk / "chat_history.md").write_text(history_md, encoding="utf-8")
-
-            # 2. AGENTS.md — краткая инструкция «это перенос сессии».
-            agents_md = (
-                "# AGENTS.md\n\n"
-                "## Контекст\n\n"
-                f"Проект создан из сессии `{session_id}` "
-                f"({len(history)} сообщений). Полная история — в "
-                f"`.ollidesk/chat_history.md`.\n\n"
-                "## Что сделать\n\n"
-                "1. Прочитай `.ollidesk/chat_history.md`, чтобы понять контекст.\n"
-                "2. Продолжай задачу с того места, где остановились.\n"
-            )
-            (target / "AGENTS.md").write_text(agents_md, encoding="utf-8")
-
-            # 3. config.yaml — минимальный, чтобы OlliDesk распознал проект.
-            from core.config import load_config, save_config
-
-            cfg = load_config()
-            # Сбрасываем recent_projects — пользователь сам добавит.
-            cfg.recent_projects = [str(target)] + [p for p in cfg.recent_projects if p != str(target)][:9]
-            save_config(cfg)
-
-            logger.info(f"Проект из сессии {session_id}: {target} ({len(history)} сообщений)")
-            QMessageBox.information(
-                self,
-                "Готово",
-                f"Проект создан:\n{target}\n\nОткройте его через File → Open Project.",
-            )
-        except OSError as e:
-            QMessageBox.critical(self, "Ошибка", f"Не удалось создать проект:\n{e}")
 
 
 def _render_history_preview(history: list[ChatMessage]) -> str:

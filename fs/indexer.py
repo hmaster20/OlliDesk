@@ -1,5 +1,6 @@
 """Индексатор файлов проекта."""
 
+import ast
 import hashlib
 from collections.abc import Iterator
 from pathlib import Path
@@ -18,6 +19,13 @@ from fs.document_extractors import (
     is_document,
     language_for_document,
 )
+
+# Версия схемы чанкинга. Повышается при изменении логики разбиения файла на
+# чанки (например, переход на AST-чанки, 11.3). `ProjectState` хранит её в
+# `project_state.json`; при несовпадении — принудительная полная переиндексация,
+# иначе неизменённые файлы останутся со старыми чанками (sha256 не изменился).
+# 2 — границы чанков выравниваются по AST-объявлениям (Python и tree-sitter).
+INDEX_SCHEMA_VERSION = 2
 
 
 class FileMetadata(BaseModel):
@@ -133,6 +141,124 @@ ARCHIVE_EXTENSIONS: set[str] = {
 _MAX_DOCUMENT_TEXT_CHARS = 2_000_000  # ~2 МБ текста ≈ 500 страниц
 
 _APP_DIR = ".ollidesk"
+
+# [11.3] Минимум строк в чанке, который можно «обрезать» по AST-границе:
+# иначе декоратор/одна строка объявления дадут вырожденные чанки.
+_MIN_BOUNDARY_CHUNK_LINES = 3
+
+_TS_LANG_BY_EXT = {
+    ".cs": "csharp",
+    ".go": "go",
+    ".js": "javascript",
+    ".jsx": "javascript",
+    ".mjs": "javascript",
+    ".cjs": "javascript",
+    ".ts": "typescript",
+    ".tsx": "typescript",
+}
+
+_TS_DECL_TYPES: dict[str, frozenset[str]] = {
+    "csharp": frozenset(
+        {
+            "class_declaration",
+            "interface_declaration",
+            "struct_declaration",
+            "enum_declaration",
+            "record_declaration",
+            "method_declaration",
+            "constructor_declaration",
+            "property_declaration",
+            "namespace_declaration",
+        }
+    ),
+    "go": frozenset({"function_declaration", "method_declaration", "type_declaration"}),
+    "javascript": frozenset(
+        {
+            "function_declaration",
+            "class_declaration",
+            "method_definition",
+            "generator_function_declaration",
+            "lexical_declaration",
+        }
+    ),
+    "typescript": frozenset(
+        {
+            "function_declaration",
+            "class_declaration",
+            "abstract_class_declaration",
+            "method_definition",
+            "interface_declaration",
+            "type_alias_declaration",
+            "lexical_declaration",
+        }
+    ),
+}
+
+_UNWRAP_NODE_TYPES = frozenset({"export_statement", "decorated_definition"})
+
+
+def _python_boundary_ranges(content: str) -> list[tuple[int, int]]:
+    """0-based [start, end) top-level def/class (с декораторами)."""
+    try:
+        tree = ast.parse(content)
+    except (SyntaxError, ValueError):
+        return []
+    line_count = len(content.split("\n"))
+    ranges: list[tuple[int, int]] = []
+    for node in tree.body:
+        if not isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)):
+            continue
+        start = node.lineno
+        decorators = getattr(node, "decorator_list", [])
+        if decorators:
+            start = min(start, decorators[0].lineno)
+        end = getattr(node, "end_lineno", None) or node.lineno
+        ranges.append((max(0, start - 1), min(end, line_count)))
+    return sorted(ranges)
+
+
+def _tree_sitter_boundary_ranges(content: str, language: str) -> list[tuple[int, int]]:
+    """0-based [start, end) top-level объявлений через tree-sitter (если есть)."""
+    decl_types = _TS_DECL_TYPES.get(language)
+    if not decl_types:
+        return []
+    try:
+        from fs.intel.langs import _grammar_or_none
+
+        parser = _grammar_or_none(language)
+        if parser is None:
+            return []
+        tree = parser.parse(content.encode("utf-8"))
+    except Exception as e:  # noqa: BLE001 — битый файл не должен ломать индексацию
+        logger.debug(f"tree-sitter chunk boundary failed ({language}): {e}")
+        return []
+
+    ranges: list[tuple[int, int]] = []
+
+    def visit(node: Any) -> None:
+        for child in node.children:
+            if child.type in _UNWRAP_NODE_TYPES:
+                visit(child)
+            elif child.type in decl_types:
+                ranges.append((child.start_point[0], child.end_point[0] + 1))
+
+    visit(tree.root_node)
+    return sorted(ranges)
+
+
+def chunk_boundary_ranges(content: str, file_path: str) -> list[tuple[int, int]]:
+    """[11.3] Диапазоны (0-based, [start, end)) top-level объявлений файла.
+
+    Python — через stdlib `ast`; C#/Go/JS/TS — через tree-sitter, если
+    установлен extra `[intel]`, иначе пустой список (обычные строчные чанки).
+    """
+    ext = Path(file_path).suffix.lower()
+    if ext in (".py", ".pyi"):
+        return _python_boundary_ranges(content)
+    language = _TS_LANG_BY_EXT.get(ext)
+    if language is None:
+        return []
+    return _tree_sitter_boundary_ranges(content, language)
 
 
 class FileIndexer:
@@ -367,46 +493,93 @@ class FileIndexer:
         lines = content.split("\n")
         chunks = []
 
-        # Простое разбиение по строкам (без учета границ функций)
-        # TODO: Улучшить разбиение с учетом синтаксиса (AST для Python, JS и т.д.)
-        chunk_size_lines = self.chunk_size_tokens // 15  # Примерно 15 токенов на строку
-        overlap_lines = self.chunk_overlap_tokens // 15
+        chunk_size_lines = max(1, self.chunk_size_tokens // 15)  # ~15 токенов на строку
+        overlap_lines = min(max(0, self.chunk_overlap_tokens // 15), chunk_size_lines - 1)
+        # [11.3] Границы объявлений: по возможности чанк собирается из целых
+        # top-level def/class. Внутри слишком большого объявления строчное
+        # дробление сохраняется — AST не отменяет лимит окна.
+        ranges = chunk_boundary_ranges(content, file_path)
+        language = self._detect_language(file_path)
+        # [9.4] category (code/docs) в метаданных — для будущей
+        # where-фильтрации в Chroma. Сейчас работает пост-RRF фильтр
+        # в `VectorStore.search`.
+        from fs.vector_store import category_for_language
 
-        start_line = 0
+        metadata: dict = {
+            "language": language,
+            "category": category_for_language(language),
+        }
+        if mtime is not None:
+            metadata["mtime"] = float(mtime)
+
         chunk_index = 0
 
-        while start_line < len(lines):
-            end_line = min(start_line + chunk_size_lines, len(lines))
-            chunk_content = "\n".join(lines[start_line:end_line])
-
-            # Вычисление ID чанка
+        def emit(start: int, end: int) -> None:
+            nonlocal chunk_index
+            # Пустые края (разделители объявлений, хвостовой \n файла) в чанк
+            # не идут: они раздувают выдачу и сбивают номера строк.
+            while start < end and not lines[start].strip():
+                start += 1
+            while end > start and not lines[end - 1].strip():
+                end -= 1
+            if end <= start:
+                return
             chunk_id = hashlib.md5(f"{file_path}:{chunk_index}".encode()).hexdigest()
-
-            language = self._detect_language(file_path)
-            # [9.4] category (code/docs) в метаданных — для будущей
-            # where-фильтрации в Chroma. Сейчас работает пост-RRF фильтр
-            # в `VectorStore.search`, но новые чанки уже готовы к оптимизации.
-            from fs.vector_store import category_for_language
-
-            metadata: dict = {
-                "language": language,
-                "category": category_for_language(language),
-            }
-            if mtime is not None:
-                metadata["mtime"] = float(mtime)
-
-            chunk = TextChunk(
-                id=chunk_id,
-                file_path=file_path,
-                content=chunk_content,
-                start_line=start_line + 1,
-                end_line=end_line,
-                metadata=metadata,
+            chunks.append(
+                TextChunk(
+                    id=chunk_id,
+                    file_path=file_path,
+                    content="\n".join(lines[start:end]),
+                    start_line=start + 1,
+                    end_line=end,
+                    metadata=dict(metadata),
+                )
             )
-            chunks.append(chunk)
-
-            start_line += chunk_size_lines - overlap_lines
             chunk_index += 1
+
+        def emit_windowed(start: int, end: int) -> None:
+            """Окно + перекрытие: не даёт выродиться куску больше окна."""
+            if end <= start:
+                return
+            if end - start <= chunk_size_lines:
+                emit(start, end)
+                return
+            pos = start
+            while pos < end:
+                piece_end = min(pos + chunk_size_lines, end)
+                emit(pos, piece_end)
+                if piece_end >= end:
+                    break
+                pos = piece_end - overlap_lines
+
+        if ranges:
+            chunk_start = 0
+            for decl_start, decl_end in ranges:
+                decl_start = max(decl_start, chunk_start)
+                decl_end = min(decl_end, len(lines))
+                if decl_end <= decl_start:
+                    continue
+                # Текущий чанк + объявление уже не влезают — режем перед ним.
+                if (
+                    decl_end - chunk_start > chunk_size_lines
+                    and decl_start - chunk_start >= _MIN_BOUNDARY_CHUNK_LINES
+                ):
+                    emit_windowed(chunk_start, decl_start)
+                    chunk_start = decl_start
+                # Одно объявление (или хвост файла) больше окна — дробим
+                # построчно с перекрытием, AST-граница не отменяет лимит.
+                if decl_end - chunk_start > chunk_size_lines:
+                    emit_windowed(chunk_start, decl_end)
+                    chunk_start = decl_end
+            emit_windowed(chunk_start, len(lines))
+        else:
+            start_line = 0
+            while start_line < len(lines):
+                end_line = min(start_line + chunk_size_lines, len(lines))
+                emit(start_line, end_line)
+                if end_line >= len(lines):
+                    break
+                start_line = end_line - overlap_lines
 
         logger.debug(f"Файл {file_path} разбит на {len(chunks)} чанков")
         return chunks
