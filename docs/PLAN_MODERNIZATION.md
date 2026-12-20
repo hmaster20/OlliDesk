@@ -169,7 +169,7 @@ gpt-oss: harmony-каналы (`<|channel|>…to=functions…<|message|>`).
 при появлении CLI-режима (`ollidesk --headless`). Отдельная задача; сейчас приоритет низкий,
 потому что Windows-only и CLI не нужен.
 
-### 2.8 Миграция `ChatService.build_agent_context` — `[ ]`
+### 2.8 Миграция `ChatService.build_agent_context` — `[~]`
 
 `core/services/chat_service.py::ChatService.build_agent_context` готов. Дублирование
 внутри `ChatPanel` УЖЕ устранено: `_do_chat`/`_do_agent` вызывают общий
@@ -178,23 +178,10 @@ gpt-oss: harmony-каналы (`<|channel|>…to=functions…<|message|>`).
 `load_agents_context` и `ProjectService`. Требует прогона `AgentChatThread`-тестов +
 ручной проверки research/coding-флоу. Риск регрессии средний.
 
-- [ ] Заменить тело `ChatPanel._build_agent_context` на:
-  ```python
-  snapshot = ChatRequestSnapshot(
-      system_prompt=combined, rag_context=merged_rag,
-      agents_context=agents_context, project_root=self.project_root,
-      project_name=self._project_name(), project_map=self._project_map_text(),
-      vector_store=self.vector_store, num_ctx=self._router.num_ctx,
-      search_cache=raw_cache, attached_files=self._attached_files or None,
-      hypotheses=self._hypotheses, extra_rules=self._project_rules(),
-      security=security, memory_service=self._ensure_memory_service(),
-      profile=self._profile, app_config=self._safe_load_config(),
-      git_context=self._build_git_context(),
-  )
-  context = ChatService.build_agent_context(snapshot, mode=mode)
-  ```
-- [ ] Прогнать `tests/agents/test_agent_loop*`, `tests/ui/test_history_*`,
-      `tests/ui/test_tool_call_card.py`.
+- [x] `ChatPanel._build_agent_context` собирает `ChatRequestSnapshot` и делегирует
+      `ChatService.build_agent_context(snapshot, mode=mode)` (`ui/chat/panel.py`).
+- [x] Прогнать `tests/agents/test_agent_loop*`, `tests/ui/test_history_*`,
+      `tests/ui/test_tool_call_card.py`, `tests/core/test_chat_service.py` — 49 passed.
 - [ ] Ручная проверка: research-вопрос (уходит в Orchestrator), обычный чат
       (уходит в AgentLoop), coding-задача (уходит в `_run_coding_flow`).
 

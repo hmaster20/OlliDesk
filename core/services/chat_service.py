@@ -1,4 +1,4 @@
-"""Сервис сборки `AgentContext."""
+"""Сервис сборки `AgentContext`."""
 
 from __future__ import annotations
 

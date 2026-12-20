@@ -66,6 +66,7 @@ from core.model_registry import ModelRegistry
 from core.profiles import ProfileConfig, get_default_profile, get_profile_by_id
 from core.roles import RoleManager
 from core.security import SecurityPolicy
+from core.services.chat_service import ChatRequestSnapshot, ChatService
 from core.services.tool_service import ToolService
 from core.system_prompts import SystemPromptManager
 from fs.project_map import detect_query_scope, list_project_files, render_project_map
@@ -2247,9 +2248,8 @@ class ChatPanel(QWidget, BackendsMixin, ResearchMixin, OllamaModelsMixin):
     def _build_agent_context(self, mode: AgentMode, rag_context: str) -> AgentContext:
         """Единая сборка AgentContext для Chat/Plan/Agent.
 
-        Раньше этот блок был дословно продублирован в _do_chat/_do_agent.
-        `app_config=self._safe_load_config()` эквивалентен прежнему
-        walrus-выражению `cfg if (cfg := ...) is not None else None`.
+        UI собирает снимок состояния, а чистую сборку делегирует
+        `core.services.chat_service.ChatService` (2.8).
         """
         role_prompt = self.get_current_role_prompt()
         p_root = Path(self.project_root) if self.project_root else None
@@ -2273,26 +2273,26 @@ class ChatPanel(QWidget, BackendsMixin, ResearchMixin, OllamaModelsMixin):
             )
         except Exception:
             security = SecurityPolicy()
-        return AgentContext(
+        snapshot = ChatRequestSnapshot(
             system_prompt=combined,
             rag_context=merged_rag,
             agents_context=load_agents_context(self.project_root),
             project_root=self.project_root,
             project_name=self._project_name(),
             project_map=self._project_map_text(),
-            vector_store=self.vector_store,
+            extra_rules=extra_rules,
+            git_context=self._build_git_context(),
             num_ctx=self._router.num_ctx,
-            mode=mode,
+            vector_store=self.vector_store,
             search_cache=getattr(self, "search_cache", None),
             attached_files=self._attached_files if self._attached_files else None,
             hypotheses=self._hypotheses,
-            extra_rules=extra_rules,
-            security=security,
             memory_service=self._ensure_memory_service(),
             profile=self._profile,
+            security=security,
             app_config=self._safe_load_config(),
-            git_context=self._build_git_context(),
         )
+        return ChatService.build_agent_context(snapshot, mode=mode)
 
     def _launch_agent_thread(
         self,
